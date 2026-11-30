@@ -1,0 +1,43 @@
+name: Compilation
+
+# Fabrique les exécutables à chaque fusion dans main (ou à la demande) pour les tester sans publier.
+# Les fichiers restent 30 jours dans l'onglet Actions > run > Artifacts. Ne crée aucune release.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            ext: .exe
+            suffix: windows-x86_64
+          - os: ubuntu-latest
+            ext: ''
+            suffix: linux-x86_64
+          - os: macos-latest
+            ext: ''
+            suffix: macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Compilation
+        run: cargo build --release
+        working-directory: rust
+      - name: Renommer
+        shell: bash
+        run: cp "rust/target/release/annexio${{ matrix.ext }}" "annexio-${{ matrix.suffix }}${{ matrix.ext }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: annexio-${{ matrix.suffix }}
+          path: annexio-*
+          retention-days: 30

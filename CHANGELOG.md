@@ -2,6 +2,9 @@
 
 Règle : à chaque mise à jour, le numéro de version augmente de 0.0.1 (modifier `APP_VERSION` dans `app.js` et ajouter une entrée ici).
 
+## 1.1.25
+- **Workflows GitHub (méthode « release automatique »)** : `ci.yml` (PR et main : tests web, tests et compilation Rust sur Linux et Windows), `build.yml` (main ou manuel : exécutables en artefacts 30 jours, sans release), `release.yml` (fusion dans main qui change `rust/Cargo.toml`, tag `v*`/`V*` ou lancement manuel : tag `v<version>` déduit de Cargo.toml, **garde-fou** si la release existe déjà, notes tirées de la section du CHANGELOG, création en brouillon puis publication, fichiers Windows/Linux/macOS joints).
+
 ## 1.1.24
 - **Rust : compilation optimisée** (LTO complète, 1 unité de génération) pour un exécutable plus rapide ; les dépendances sont aussi optimisées en mode développement (aperçu PDF plus fluide dans les builds de test). Aucun changement fonctionnel.
 

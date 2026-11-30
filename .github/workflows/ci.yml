@@ -1,0 +1,43 @@
+name: CI
+
+# Vérifications sur chaque pull request et chaque fusion dans main. Ne produit aucun fichier.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Tests du moteur de tampons (web)
+        run: node tests/stamps.test.js
+
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Tests
+        run: cargo test
+        working-directory: rust
+      - name: Compilation de l'application
+        run: cargo build
+        working-directory: rust
