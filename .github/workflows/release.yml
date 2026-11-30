@@ -1,19 +1,65 @@
 name: Release
 
+# Publie la release GitHub (exécutables Windows, Linux, macOS) sans rien lancer à la main :
+#  1. fusion dans main qui modifie rust/Cargo.toml (nouvelle version) -> tag v<version> déduit de Cargo.toml ;
+#     si une release portant ce tag existe déjà (brouillon compris), rien n'est reconstruit ;
+#  2. tag v* / V* poussé (demande explicite, pas de vérification) ;
+#  3. lancement manuel (Actions) : on peut décocher « publier » pour laisser la release en brouillon.
 on:
   push:
+    branches: [main]
+    paths: ['rust/Cargo.toml']
     tags: ['v*', 'V*']
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag de la release existante à compléter (ex. V1.1.5)'
+        description: 'Tag de la release (vide = v<version de Cargo.toml>)'
         required: false
+      publish:
+        description: 'Publier la release (sinon elle reste en brouillon)'
+        type: boolean
+        default: true
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.t.outputs.tag }}
+      version: ${{ steps.t.outputs.version }}
+      go: ${{ steps.t.outputs.go }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: t
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' rust/Cargo.toml | head -1)
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="${GITHUB_REF_NAME}"; go=true                     # cas 2 : explicite
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            tag="${INPUT_TAG:-v$ver}"; go=true                    # cas 3 : explicite
+          else
+            tag="v$ver"; go=true                                  # cas 1 : garde-fou
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              go=false; echo "La release $tag existe déjà : rien à faire."
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: prepare
+    if: needs.prepare.outputs.go == 'true'
     strategy:
       matrix:
         include:
@@ -29,10 +75,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
       - name: Tests
         run: cargo test --release
         working-directory: rust
-      - name: Build
+      - name: Compilation
         run: cargo build --release
         working-directory: rust
       - name: Renommer
@@ -44,15 +93,39 @@ jobs:
           path: annexio-*
 
   release:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/') || inputs.tag != ''
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          files: annexio-*
-          generate_release_notes: true
+      - name: Notes de version (section du CHANGELOG)
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          awk -v v="$VERSION" '
+            $0 ~ "^## \\[?" v "\\]?([ ]|$)" { on=1; next }
+            on && /^## / { exit }
+            on { print }' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then echo "Pas de notes de version." > notes.md; fi
+          cat notes.md
+      - name: Créer (brouillon) ou compléter la release, joindre les fichiers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" annexio-* --clobber
+          else
+            gh release create "$TAG" annexio-* --draft --title "$TAG" --notes-file notes.md --target "$GITHUB_SHA"
+          fi
+      - name: Publier (brouillon -> publiée)
+        if: github.event_name != 'workflow_dispatch' || inputs.publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release edit "$TAG" --draft=false --latest
