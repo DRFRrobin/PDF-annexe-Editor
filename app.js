@@ -225,7 +225,7 @@ async function buildThumbs() {
   for (let i = 0; i < count; i++) {
     const b = mk('button'); b.type = 'button'; b.title = 'Page ' + (i + 1); b.setAttribute('aria-label', 'Page ' + (i + 1));
     const c = document.createElement('canvas'); c.width = 70; c.height = 99; c.style.height = '99px';
-    const brk = mk('span', '', '☐ Nouvelle annexe'); brk.className = 'brk'; brk.setAttribute('role', 'checkbox'); brk.hidden = i === 0; brk.onclick = ev => { ev.stopPropagation(); toggleBreak(i + 1); };
+    const brk = mk('span', '', '☐ Annexe +1'); brk.className = 'brk'; brk.setAttribute('role', 'checkbox'); brk.title = 'Nouvelle annexe à partir de cette page (annexe +1, folio qui repart à 1)'; brk.hidden = i === 0; brk.onclick = ev => { ev.stopPropagation(); toggleBreak(i + 1); };
     b.append(c, mk('span', '', String(i + 1)), mk('i'), brk); b.onclick = () => gotoPage(i); box.append(b); btns.push(b);
   }
   refreshThumbs();
@@ -244,7 +244,7 @@ function refreshThumbs() {
     b.classList.toggle('on', i === S.cur);
     b.classList.toggle('stamped', !!(S.rm.apply && S.place[i]) || !!(anActive() && set.has(i + 1)));
     const k = b.querySelector('.brk'), on = S.an.breaks.includes(i + 1);
-    if (k) { k.textContent = (on ? '☑' : '☐') + ' Nouvelle annexe'; k.classList.toggle('on', on); k.setAttribute('aria-checked', on); }
+    if (k) { k.textContent = (on ? '☑' : '☐') + ' Annexe +1'; k.classList.toggle('on', on); k.setAttribute('aria-checked', on); }
   });
   $('thumbs').classList.toggle('an-mode', S.step === 2);
   const on = $('thumbs').querySelector('button.on'); if (on) on.scrollIntoView({ block: 'nearest' });
