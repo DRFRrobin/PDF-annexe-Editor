@@ -45,6 +45,11 @@ const { PDFDocument, StandardFonts, degrees } = PDFLib;
   const v1 = S.cartLayout(reg, { ...rm, cartVer: '1' }, 46);
   assert.strictEqual(v1.t.l1, 'Site de SITE EXEMPLE Tr 0'); assert.strictEqual(v1.t.tr, ''); assert.strictEqual(v1.d2, v1.d3);
   assert.strictEqual(S.cartLayout(reg, { ...rm, showCycle: true }, 46).t.l3b, 'TEM 36');
+  // plusieurs annexes : +1 à chaque page cochée, folio qui repart à 1, total = pages de l'annexe
+  const an = { annexe: '3', template: 'Annexe {annexe} Folio {n}/{total}', start: 1, total: '', breaks: [4, 8] };
+  assert.deepStrictEqual([1, 3, 4, 7, 8, 10].map(p => S.annexText(an, p, 10)),
+    ['Annexe 3 Folio 1/3', 'Annexe 3 Folio 3/3', 'Annexe 4 Folio 1/4', 'Annexe 4 Folio 4/4', 'Annexe 5 Folio 1/3', 'Annexe 5 Folio 3/3']);
+  assert.strictEqual(S.annexText({ ...an, breaks: [] }, 5, 10), 'Annexe 3 Folio 5/10'); // sans case cochée : comportement d'avant
   // le zoom agrandit proportionnellement
   const big = S.cartLayout(reg, { ...rm, zoom: 2.4 }, 46);
   assert.ok(Math.abs(big.W / ly.W - 2) < 1e-6);

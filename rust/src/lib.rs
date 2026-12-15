@@ -25,6 +25,8 @@ pub struct Options {
     /// Ex. « 1-3,5 » ; vide = toutes les pages.
     pub pages: String,
     pub white_fill: bool,
+    /// Pages (1-based, ≥ 2) où commence une nouvelle annexe : annexe +1, folio qui repart à 1.
+    pub breaks: Vec<u32>,
     /// Coin haut-gauche du rectangle, en fraction de la page affichée (0..1).
     pub fx: f32,
     pub fy: f32,
@@ -40,18 +42,36 @@ impl Default for Options {
             font_size: 14.0,
             pages: String::new(),
             white_fill: true,
+            breaks: Vec::new(),
             fx: 0.55,
             fy: 0.03,
         }
     }
 }
 
+/// Annexe, folio et total de la page `page` (1-based). Avec des pages « nouvelle annexe » : annexe +1 à chaque
+/// page cochée, folio qui repart à 1, total = nombre de pages de cette annexe.
+pub fn annex_info(o: &Options, page: u32, num_pages: u32) -> (String, u32, u32) {
+    let mut br: Vec<u32> = o.breaks.iter().copied().filter(|p| *p >= 2 && *p <= num_pages).collect();
+    br.sort_unstable();
+    br.dedup();
+    if br.is_empty() {
+        return (o.annexe.clone(), o.start + page - 1, o.total.filter(|t| *t > 0).unwrap_or(num_pages));
+    }
+    let seg = br.iter().filter(|p| **p <= page).count();
+    let seg_start = if seg > 0 { br[seg - 1] } else { 1 };
+    let next = br.iter().copied().find(|p| *p > page).unwrap_or(num_pages + 1);
+    let annexe = match o.annexe.trim().parse::<u32>() {
+        Ok(x) if seg > 0 && x.to_string() == o.annexe.trim() => (x + seg as u32).to_string(),
+        _ => o.annexe.clone(),
+    };
+    let n = (if seg > 0 { 0 } else { o.start - 1 }) + page - seg_start + 1;
+    (annexe, n, next - seg_start)
+}
+
 pub fn render_text(o: &Options, page: u32, num_pages: u32) -> String {
-    let total = o.total.filter(|t| *t > 0).unwrap_or(num_pages);
-    o.template
-        .replace("{annexe}", &o.annexe)
-        .replace("{n}", &(o.start + page - 1).to_string())
-        .replace("{total}", &total.to_string())
+    let (annexe, n, total) = annex_info(o, page, num_pages);
+    o.template.replace("{annexe}", &annexe).replace("{n}", &n.to_string()).replace("{total}", &total.to_string())
 }
 
 pub fn parse_range(s: &str, num_pages: u32) -> Result<BTreeSet<u32>, String> {
@@ -309,6 +329,9 @@ mod tests {
     #[test]
     fn texte_par_defaut() {
         assert_eq!(render_text(&Options::default(), 2, 5), "Annexe 1 Folio 2/5");
+        let o = Options { annexe: "3".into(), breaks: vec![4, 8], ..Options::default() };
+        let t: Vec<String> = [1, 3, 4, 7, 8, 10].iter().map(|p| render_text(&o, *p, 10)).collect();
+        assert_eq!(t, ["Annexe 3 Folio 1/3", "Annexe 3 Folio 3/3", "Annexe 4 Folio 1/4", "Annexe 4 Folio 4/4", "Annexe 5 Folio 1/3", "Annexe 5 Folio 3/3"]);
     }
 
     #[test]

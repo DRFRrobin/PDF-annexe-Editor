@@ -1,7 +1,7 @@
 'use strict';
 /* Annexio (version web) — chaîne d'étapes : Fichier → ReeMaker → Annexio → Export.
  * Les tampons s'empilent sur le même document ; rien n'est écrit avant l'export. Tout reste dans le navigateur. */
-const APP_VERSION = '1.1.25'; // +0.0.1 à chaque mise à jour (voir CHANGELOG.md)
+const APP_VERSION = '1.1.26'; // +0.0.1 à chaque mise à jour (voir CHANGELOG.md)
 const { PDFDocument, StandardFonts } = PDFLib;
 const St = Stamps;
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
@@ -14,7 +14,7 @@ const BASE_K = 96 / 72; // pixels écran par point à 100 %
 const DEF_RM = () => ({ apply: true, site: '', ree: '', indice: '', start: 1, arret: '', cycle: '', showCycle: false,
   mode: 'all', from: 1, to: 1, tranches: [0], zoom: 1.2, orient: 'auto' });
 const DEF_AN = () => ({ apply: true, annexe: '1', template: 'Annexe {annexe} Folio {n}/{total}', start: 1, total: '', size: 14,
-  pages: '', fx: 0.04, fy: 0.93, margin: 20 });
+  pages: '', breaks: [], fx: 0.04, fy: 0.93, margin: 20 });
 const DEF_SET = () => ({ theme: 'system', baseSize: 9, fill: true, keepPos: true, cartVer: '0', nameTpl: '[Folio {folios} de ][REE {ree}][ Tr {tranche}][ Ind {indice}]', saveDialog: true });
 const OLD_NAME_TPL = '[REE {ree}][ Tr {tranche}][ Ind {indice}]'; // ancien modèle par défaut : remplacé automatiquement
 
@@ -41,6 +41,7 @@ function restore() {
     if (S.set.nameTpl === OLD_NAME_TPL) S.set.nameTpl = DEF_SET().nameTpl; // reprise du nouveau modèle (folios en tête)
     if (Array.isArray(o.arrets) && o.arrets.length) S.arrets = o.arrets;
     S.rm.mode = S.rm.mode === 'range' ? 'range' : 'all';
+    S.an.breaks = Array.isArray(S.an.breaks) ? S.an.breaks.map(Number).filter(Number.isFinite) : [];
   } catch (_) { /* valeurs par défaut */ }
 }
 
@@ -80,7 +81,7 @@ async function openFile(file) {
     const doc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
     resetDocument();
     S.bytes = bytes; S.doc = doc; S.n = doc.numPages; S.name = file.name; S.cur = 0;
-    S.rm.from = 1; S.rm.to = S.n;
+    S.rm.from = 1; S.rm.to = S.n; S.an.breaks = [];
     S.outManual = false; S.outName = autoName();
     syncForm();
     say('« ' + S.name + ' » chargé (' + S.n + ' page(s)).');
@@ -224,7 +225,8 @@ async function buildThumbs() {
   for (let i = 0; i < count; i++) {
     const b = mk('button'); b.type = 'button'; b.title = 'Page ' + (i + 1); b.setAttribute('aria-label', 'Page ' + (i + 1));
     const c = document.createElement('canvas'); c.width = 70; c.height = 99; c.style.height = '99px';
-    b.append(c, mk('span', '', String(i + 1)), mk('i')); b.onclick = () => gotoPage(i); box.append(b); btns.push(b);
+    const brk = mk('span', '', '☐ Nouvelle annexe'); brk.className = 'brk'; brk.setAttribute('role', 'checkbox'); brk.hidden = i === 0; brk.onclick = ev => { ev.stopPropagation(); toggleBreak(i + 1); };
+    b.append(c, mk('span', '', String(i + 1)), mk('i'), brk); b.onclick = () => gotoPage(i); box.append(b); btns.push(b);
   }
   refreshThumbs();
   for (let i = 0; i < count; i++) {
@@ -241,8 +243,25 @@ function refreshThumbs() {
   $$('#thumbs button').forEach((b, i) => {
     b.classList.toggle('on', i === S.cur);
     b.classList.toggle('stamped', !!(S.rm.apply && S.place[i]) || !!(anActive() && set.has(i + 1)));
+    const k = b.querySelector('.brk'), on = S.an.breaks.includes(i + 1);
+    if (k) { k.textContent = (on ? '☑' : '☐') + ' Nouvelle annexe'; k.classList.toggle('on', on); k.setAttribute('aria-checked', on); }
   });
+  $('thumbs').classList.toggle('an-mode', S.step === 2);
   const on = $('thumbs').querySelector('button.on'); if (on) on.scrollIntoView({ block: 'nearest' });
+}
+
+function toggleBreak(p) {
+  if (!S.doc || p < 2 || p > S.n) return;
+  const k = S.an.breaks.indexOf(p);
+  if (k >= 0) S.an.breaks.splice(k, 1); else S.an.breaks.push(p);
+  S.an.breaks.sort((x, y) => x - y);
+  persist(); refreshThumbs(); syncBreaks(); renderOverlays(); updateUI();
+}
+function syncBreaks() {
+  const c = $('anBreakCur'); if (!c) return;
+  c.checked = S.an.breaks.includes(S.cur + 1); c.disabled = !S.doc || S.cur === 0;
+  const n = S.an.breaks.length;
+  $('anBreakList').textContent = n ? 'Nouvelle annexe aux pages : ' + S.an.breaks.join(', ') + ' (' + (n + 1) + ' annexes)' : 'Aucune : une seule annexe sur tout le document.';
 }
 
 // ───────────────────────── navigation entre pages ─────────────────────────
@@ -347,6 +366,7 @@ function chevState(i) {
   return S.exported ? ['done', 'exporté'] : ['', ''];
 }
 function updateUI() {
+  syncBreaks();
   $$('.chev').forEach((b, i) => {
     const [cls, sm] = chevState(i);
     b.className = 'chev' + (i === S.step ? ' on' : cls ? ' ' + cls : '');
@@ -409,7 +429,7 @@ function renderRecap() {
   else li('warn', 'ReeMaker : foliotage non terminé (' + placed + ' page(s) posée(s))');
   if (!S.an.apply) li(false, 'Annexio : ignoré');
   else if (!S.seen[2]) li(false, 'Annexio : étape non ouverte (aucun tampon ajouté)');
-  else { let n = 0; try { n = anSet().size; } catch (_) { /* plage invalide */ } li(n > 0 ? true : 'warn', 'Annexio : tampon « ' + (St.annexText(S.an, 1, S.n)) + ' » sur ' + n + ' page(s)'); }
+  else { let n = 0; try { n = anSet().size; } catch (_) { /* plage invalide */ } li(n > 0 ? true : 'warn', 'Annexio : tampon « ' + (St.annexText(S.an, 1, S.n)) + ' » sur ' + n + ' page(s)' + (S.an.breaks.length ? ' · ' + (S.an.breaks.length + 1) + ' annexes' : '')); }
   if (!S.outManual) S.outName = autoName();
   if (document.activeElement !== $('outName')) $('outName').value = S.outName;
   $('outAuto').hidden = !S.outManual;
@@ -519,6 +539,8 @@ function wire() {
   $('runRot').onclick = () => { if (S.run) { S.run.pending.orient = ((S.run.pending.orient || 0) + 90) % 360; renderOverlays(); } };
   $('runZm').onclick = () => { S.rm.zoom = Math.max(0.5, Math.round((S.rm.zoom - 0.1) * 10) / 10); $('rmZoom').value = S.rm.zoom; persist(); renderOverlays(); };
   $('runZp').onclick = () => { S.rm.zoom = Math.min(3, Math.round((S.rm.zoom + 0.1) * 10) / 10); $('rmZoom').value = S.rm.zoom; persist(); renderOverlays(); };
+  $('anBreakCur').onchange = () => toggleBreak(S.cur + 1);
+  $('anBreakClr').onclick = () => { S.an.breaks = []; persist(); refreshThumbs(); syncBreaks(); renderOverlays(); updateUI(); };
   $('anAll').onclick = () => setAnPages(''); $('anCur').onclick = () => S.n && setAnPages(String(S.cur + 1));
   $('anEven').onclick = () => S.n && setAnPages(Array.from({ length: S.n }, (_, i) => i + 1).filter(p => p % 2 === 0).join(','));
   $('anOdd').onclick = () => S.n && setAnPages(Array.from({ length: S.n }, (_, i) => i + 1).filter(p => p % 2 === 1).join(','));
@@ -575,6 +597,7 @@ function onKey(e) {
   if (e.altKey && e.key === ',') { e.preventDefault(); $('settings').showModal(); return; }
   if (e.key === 'Escape') { if (typing) { t.blur(); return; } if (S.run) cancelRun(); return; }
   if (typing) return;
+  if (S.step === 2 && S.doc && !mod && e.key.toLowerCase() === 'n') { e.preventDefault(); toggleBreak(S.cur + 1); return; }
   if (S.run && S.step === 1 && e.key === 'Enter') { e.preventDefault(); validateRun(); return; }
   const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
   if (arrows[e.key] && !mod) { const s = e.shiftKey ? 10 : 1; if (nudge(arrows[e.key][0] * s, arrows[e.key][1] * s)) e.preventDefault(); return; }

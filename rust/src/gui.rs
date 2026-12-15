@@ -511,6 +511,7 @@ impl App {
     fn reset_document(&mut self) {
         self.place.clear();
         self.skipped.clear();
+        self.opts.breaks.clear();
         self.rm_done = false;
         self.last_pl = None;
         self.run = None;
@@ -675,6 +676,7 @@ impl App {
         let mut step: Option<Step> = None;
         let mut settings_toggle = false;
         let mut nav = 0i32; // pages
+        let mut brk = false;
         let mut jump: Option<usize> = None;
         let mut mv = (0.0f32, 0.0f32);
         ctx.input_mut(|i| {
@@ -694,6 +696,7 @@ impl App {
                 enter = running && i.consume_key(Modifiers::NONE, Key::Enter);
                 redo = i.consume_key(Modifiers::COMMAND, Key::Y) || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
                 undo = i.consume_key(Modifiers::COMMAND, Key::Z);
+                brk = i.consume_key(Modifiers::NONE, Key::N);
                 if has_doc {
                     if !running {
                         nav += i.consume_key(Modifiers::NONE, Key::PageDown) as i32;
@@ -734,6 +737,9 @@ impl App {
         }
         if close && has_doc {
             self.close();
+        }
+        if brk && has_doc && self.step == Step::Annexe {
+            self.toggle_break(self.cur as u32 + 1);
         }
         if undo && self.step == Step::Annexe {
             self.undo();
