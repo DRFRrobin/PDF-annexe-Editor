@@ -145,9 +145,19 @@
 
   // ───────────── tampon « Annexe X Folio n/N » (une ligne, gras) ─────────────
   const A_PAD = 4, A_BORDER = 1.5;
+  /** Annexe, folio et total de la page `pageNo` (1-based). `an.breaks` = pages où commence une nouvelle annexe :
+   *  annexe +1 à chaque page cochée, folio qui repart à 1, total = nombre de pages de cette annexe. */
+  function annexInfo(an, pageNo, total) {
+    const br = [...new Set((an.breaks || []).map(Number))].filter(p => p >= 2 && p <= total).sort((x, y) => x - y);
+    const seg = br.filter(p => p <= pageNo).length, segStart = seg ? br[seg - 1] : 1, next = br.find(p => p > pageNo) || total + 1;
+    const x = parseInt(an.annexe);
+    const annexe = seg && Number.isFinite(x) && String(x) === String(an.annexe).trim() ? String(x + seg) : an.annexe;
+    if (!br.length) return { annexe: an.annexe, n: (parseInt(an.start) || 1) + pageNo - 1, total: parseInt(an.total) || total, seg: 0, count: 1 };
+    return { annexe, n: (seg ? 0 : (parseInt(an.start) || 1) - 1) + pageNo - segStart + 1, total: next - segStart, seg, count: br.length + 1 };
+  }
   function annexText(an, pageNo, total) {
-    const tot = parseInt(an.total) || total;
-    return String(an.template).replace(/\{annexe\}/g, an.annexe).replace(/\{n\}/g, (parseInt(an.start) || 1) + pageNo - 1).replace(/\{total\}/g, tot);
+    const i = annexInfo(an, pageNo, total);
+    return String(an.template).replace(/\{annexe\}/g, i.annexe).replace(/\{n\}/g, i.n).replace(/\{total\}/g, i.total);
   }
   function annexLayout(fontBold, text, size) {
     return { w: width(fontBold, text, size) + 2 * A_PAD + 2 * A_BORDER, h: size * 1.2 + 2 * A_PAD + 2 * A_BORDER, size, text };
@@ -211,5 +221,5 @@
   }
 
   root.Stamps = { buildName, exportName, clamp, safe, width, parseRange, pageGeo, visToPdf, trancheLabel, cartTexts, cartLayout, bbox, place,
-    localToVisual, drawCartouche, annexText, annexLayout, drawAnnexio, detectOrientation, A_PAD, A_BORDER };
+    localToVisual, drawCartouche, annexText, annexInfo, annexLayout, drawAnnexio, detectOrientation, A_PAD, A_BORDER };
 })(typeof window !== 'undefined' ? window : globalThis);

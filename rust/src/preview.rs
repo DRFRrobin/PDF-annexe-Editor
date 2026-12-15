@@ -50,6 +50,20 @@ fn paint_cart(painter: &egui::Painter, origin: Pos2, k: f32, vis: (f32, f32), l:
 }
 
 impl App {
+    /// Coche / décoche « nouvelle annexe » pour la page `pg` (1-based, ≥ 2).
+    pub fn toggle_break(&mut self, pg: u32) {
+        if pg < 2 || pg as usize > self.n_pages {
+            return;
+        }
+        match self.opts.breaks.iter().position(|p| *p == pg) {
+            Some(k) => {
+                self.opts.breaks.remove(k);
+            }
+            None => self.opts.breaks.push(pg),
+        }
+        self.opts.breaks.sort_unstable();
+    }
+
     // ───────────────────────── calques ─────────────────────────
 
     fn cart_overlay(&self) -> Option<CartOv> {
@@ -131,6 +145,8 @@ impl App {
         let selected = self.an_selected();
         let an_on = self.an_active();
         let mut goto = None;
+        let mut toggle: Option<u32> = None;
+        let an_step = self.step == Step::Annexe && self.bytes.is_some();
         let mut scrolled = false;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
@@ -158,7 +174,15 @@ impl App {
                 if stamped {
                     painter.circle_filled(rect.right_top() + Vec2::new(-9.0, 9.0), 5.0, RED);
                 }
-                ui.vertical_centered(|ui| ui.small(format!("{}", i + 1)));
+                ui.vertical_centered(|ui| {
+                    ui.small(format!("{}", i + 1));
+                    if an_step && i > 0 {
+                        let mut on = self.opts.breaks.contains(&(i as u32 + 1));
+                        if ui.checkbox(&mut on, "Nouvelle annexe").on_hover_text("Annexe +1 et folio qui repart à 1 à partir de cette page").changed() {
+                            toggle = Some(i as u32 + 1);
+                        }
+                    }
+                });
                 if resp.on_hover_text(format!("Page {}", i + 1)).clicked() {
                     goto = Some(i);
                 }
@@ -171,6 +195,9 @@ impl App {
         });
         if scrolled {
             self.scroll_thumb = false;
+        }
+        if let Some(pg) = toggle {
+            self.toggle_break(pg);
         }
         if let Some(i) = goto {
             self.goto_page(i);

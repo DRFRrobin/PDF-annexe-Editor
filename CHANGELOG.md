@@ -2,6 +2,9 @@
 
 Règle : à chaque mise à jour, le numéro de version augmente de 0.0.1 (modifier `APP_VERSION` dans `app.js` et ajouter une entrée ici).
 
+## 1.1.26
+- **Plusieurs annexes dans un même PDF (web et Rust)** : à l'étape Annexio, cochez les pages où commence une nouvelle annexe (case « Nouvelle annexe » sous chaque miniature, case de la page courante dans le panneau, touche **N**). À partir d'une page cochée, le numéro d'annexe augmente de 1, le folio repart à 1 et le total est celui de cette annexe : `Annexe 3 Folio 1/3` … `Annexe 4 Folio 1/4` … Sans case cochée, rien ne change. Les cases sont remises à zéro à l'ouverture d'un autre PDF.
+
 ## 1.1.25
 - **Workflows GitHub (méthode « release automatique »)** : `ci.yml` (PR et main : tests web, tests et compilation Rust sur Linux et Windows), `build.yml` (main ou manuel : exécutables en artefacts 30 jours, sans release), `release.yml` (fusion dans main qui change `rust/Cargo.toml`, tag `v*`/`V*` ou lancement manuel : tag `v<version>` déduit de Cargo.toml, **garde-fou** si la release existe déjà, notes tirées de la section du CHANGELOG, création en brouillon puis publication, fichiers Windows/Linux/macOS joints).
 

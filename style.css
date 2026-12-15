@@ -140,3 +140,8 @@ dialog a{color:var(--acc)}
   .top{gap:6px;padding:6px 8px}
   .brand b{display:none}
 }
+
+.thumbs .brk{display:none;position:static;background:#f3f3f3;color:#222;font:600 10px/1.8 system-ui,sans-serif;white-space:nowrap;text-align:center;cursor:pointer;border-top:1px solid var(--line)}
+.thumbs.an-mode .brk{display:block}
+.thumbs .brk[hidden]{display:none!important}
+.thumbs .brk.on{background:var(--red);color:#fff}

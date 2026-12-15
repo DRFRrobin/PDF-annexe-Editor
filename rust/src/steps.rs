@@ -367,6 +367,26 @@ impl App {
                     self.opts.pages = (self.cur + 1).to_string();
                 }
             });
+            ui.separator();
+            ui.label(RichText::new("Nouvelles annexes").strong());
+            ui.small("Cochez les pages où commence une nouvelle annexe : le numéro d'annexe augmente de 1 et le folio repart à 1 (total = pages de cette annexe). Touche N = page courante.");
+            let pg = self.cur as u32 + 1;
+            let mut on = self.opts.breaks.contains(&pg);
+            if ui.add_enabled(pg >= 2, egui::Checkbox::new(&mut on, "Nouvelle annexe à partir de la page courante")).changed() {
+                self.toggle_break(pg);
+            }
+            ui.horizontal(|ui| {
+                if self.opts.breaks.is_empty() {
+                    ui.small("Aucune : une seule annexe sur tout le document.");
+                } else {
+                    let l: Vec<String> = self.opts.breaks.iter().map(|p| p.to_string()).collect();
+                    ui.small(format!("Pages {} ({} annexes)", l.join(", "), self.opts.breaks.len() + 1));
+                    if ui.small_button("Effacer").clicked() {
+                        self.opts.breaks.clear();
+                    }
+                }
+            });
+            ui.separator();
             ui.horizontal(|ui| {
                 if ui.button("Réinitialiser").clicked() {
                     self.reset_opts();
