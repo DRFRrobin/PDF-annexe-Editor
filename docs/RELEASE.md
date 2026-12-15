@@ -1,6 +1,6 @@
 # Compilation et release automatiques
 
-Quand une modification est fusionnée dans `main` avec un numéro de version plus haut dans `rust/Cargo.toml`, GitHub construit les exécutables (Windows, Linux, macOS) et publie la release. Rien à lancer à la main.
+Quand une modification est fusionnée dans `main` avec un numéro de version plus haut dans `rust/Cargo.toml`, GitHub construit les exécutables (Windows uniquement) et publie la release. Rien à lancer à la main.
 
 | Workflow | Se déclenche quand | Ce qu'il fait |
 |---|---|---|

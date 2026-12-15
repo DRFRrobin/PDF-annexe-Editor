@@ -1,6 +1,6 @@
 name: Release
 
-# Publie la release GitHub (exécutables Windows, Linux, macOS) sans rien lancer à la main :
+# Publie la release GitHub (exécutable Windows) sans rien lancer à la main :
 #  1. fusion dans main qui modifie rust/Cargo.toml (nouvelle version) -> tag v<version> déduit de Cargo.toml ;
 #     si une release portant ce tag existe déjà (brouillon compris), rien n'est reconstruit ;
 #  2. tag v* / V* poussé (demande explicite, pas de vérification) ;
@@ -66,12 +66,6 @@ jobs:
           - os: windows-latest
             ext: .exe
             suffix: windows-x86_64
-          - os: ubuntu-latest
-            ext: ''
-            suffix: linux-x86_64
-          - os: macos-latest
-            ext: ''
-            suffix: macos-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
