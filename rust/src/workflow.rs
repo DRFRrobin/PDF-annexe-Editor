@@ -1,22 +1,24 @@
-//! Chaîne d'étapes : Fichier → ReeMaker → Annexio → Export. Foliotage page par page, folios continus,
+//! Chaîne d'étapes : Fichier → ReeMaker → Annexio → Sommaire → Export. Foliotage page par page, folios continus,
 //! nom automatique et export cumulé (même logique que la version web).
 
 use super::*;
 use annexio::reemaker::{self, ExportPlan, Placement, RmPlan};
+use annexio::sommaire;
 use std::collections::BTreeSet;
 
-pub const STEP_NAMES: [&str; 4] = ["Fichier", "ReeMaker", "Annexio", "Export"];
+pub const STEP_NAMES: [&str; 5] = ["Fichier", "ReeMaker", "Annexio", "Sommaire", "Export"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     File,
     Rm,
     Annexe,
+    Sommaire,
     Export,
 }
 
 impl Step {
-    pub const ALL: [Step; 4] = [Step::File, Step::Rm, Step::Annexe, Step::Export];
+    pub const ALL: [Step; 5] = [Step::File, Step::Rm, Step::Annexe, Step::Sommaire, Step::Export];
     pub fn idx(self) -> usize {
         self as usize
     }
@@ -88,7 +90,59 @@ impl App {
     }
 
     pub fn can_export(&self) -> bool {
-        self.bytes.is_some() && ((self.rm_apply && !self.place.is_empty()) || (self.an_active() && !self.an_selected().is_empty()))
+        self.som_rows() > 0 || self.bytes.is_some() && ((self.rm_apply && !self.place.is_empty()) || (self.an_active() && !self.an_selected().is_empty()))
+    }
+
+    // ── sommaire ──
+
+    /// Nombre d'annexes qui figureront dans le sommaire exporté (0 = pas de sommaire).
+    pub fn som_rows(&self) -> usize {
+        if self.som_apply { self.som.rows.iter().filter(|r| r.filled()).count() } else { 0 }
+    }
+
+    /// Le sommaire remplace la page dans l'aperçu (sans PDF : aussi à l'export).
+    pub fn som_shown(&self) -> bool {
+        self.som_apply
+            && match self.bytes {
+                Some(_) => self.step == Step::Sommaire && self.som_view,
+                None => matches!(self.step, Step::Sommaire | Step::Export),
+            }
+    }
+
+    pub fn som_place(&self) -> String {
+        match sommaire::insert_index(self.som.pos, self.n_pages) {
+            0 => "au début".into(),
+            n if n == self.n_pages => "à la fin".into(),
+            n => format!("après la page {n}"),
+        }
+    }
+
+    /// Reprend les annexes de l'étape Annexio : numéro et folio de leur première page (folio ReeMaker, sinon numéro de page).
+    pub fn fill_som(&mut self) {
+        let placed = self.rm_apply && !self.place.is_empty();
+        let mut found: Vec<(String, String)> = Vec::new();
+        let mut last_seg = None;
+        for p in self.an_selected() {
+            let seg = self.opts.breaks.iter().filter(|b| **b <= p).count();
+            if last_seg == Some(seg) {
+                continue;
+            }
+            last_seg = Some(seg);
+            let i = p as usize - 1;
+            let folio = if !placed {
+                p.to_string()
+            } else if self.place.contains_key(&i) {
+                self.folio_of(i).to_string()
+            } else {
+                String::new()
+            };
+            found.push((annex_info(&self.opts, p, self.n_pages as u32).0.trim().to_string(), folio));
+        }
+        if found.is_empty() {
+            return self.say("Aucune annexe trouvée : vérifiez les pages de l'étape Annexio.", true);
+        }
+        self.som.rows = sommaire::merge(&self.som.rows, &found);
+        self.say(format!("{} annexe(s) reprise(s) de l'étape Annexio : complétez les intitulés.", found.len()), false);
     }
 
     // ── orientation ──
@@ -211,8 +265,13 @@ impl App {
 
     // ── étapes ──
 
+    /// Fichier, Sommaire et Export sont accessibles sans PDF.
+    pub fn step_open(&self, s: Step) -> bool {
+        self.bytes.is_some() || !matches!(s, Step::Rm | Step::Annexe)
+    }
+
     pub fn set_step(&mut self, s: Step) {
-        if s != Step::File && self.bytes.is_none() {
+        if !self.step_open(s) {
             return self.say("Ouvrez d'abord un PDF.", true);
         }
         if self.run.is_some() && s != Step::Rm {
@@ -220,6 +279,9 @@ impl App {
         }
         for j in 0..s.idx() {
             self.visited[j] = true;
+        }
+        if s == Step::Sommaire && self.step != s {
+            self.som_view = true;
         }
         self.step = s;
         self.visited[s.idx()] = true;
@@ -229,6 +291,7 @@ impl App {
     /// (état, résumé) d'une étape pour la barre à chevrons : état = "done" | "skip" | "".
     pub fn chev_state(&self, i: usize) -> (&'static str, String) {
         match i {
+            1 | 2 if self.bytes.is_none() => ("", String::new()),
             0 => {
                 if self.bytes.is_some() {
                     ("done", format!("{} · {} p.", self.name, self.n_pages))
@@ -251,6 +314,16 @@ impl App {
                 }
                 if self.visited[2] && self.step != Step::Annexe { ("done", format!("Annexe {}", self.opts.annexe)) } else { ("", String::new()) }
             }
+            3 => {
+                if !self.visited[3] || self.step == Step::Sommaire {
+                    return ("", String::new());
+                }
+                match self.som_rows() {
+                    _ if !self.som_apply => ("skip", "ignoré".into()),
+                    0 => ("skip", "vide".into()),
+                    n => ("done", format!("{n} annexe(s)")),
+                }
+            }
             _ => {
                 if self.exported { ("done", "exporté".into()) } else { ("", String::new()) }
             }
@@ -260,6 +333,10 @@ impl App {
     // ── nom et export ──
 
     pub fn auto_name(&self) -> String {
+        if self.bytes.is_none() {
+            let name = reemaker::build_name("{nom}", &BTreeMap::from([("nom", self.som.title.clone())])); // sommaire seul
+            return format!("{}.pdf", if name.is_empty() { "Sommaire" } else { &name });
+        }
         let base = self.name.trim_end_matches(".pdf").trim_end_matches(".PDF");
         let folios = match (self.place.keys().next(), self.place.keys().next_back()) {
             (Some(&a), Some(&b)) => Some((self.folio_of(a), self.folio_of(b))),
@@ -270,17 +347,16 @@ impl App {
 
     pub fn export(&mut self) {
         if !self.can_export() {
-            return self.say("Rien à exporter : appliquez au moins un tampon.", true);
+            return self.say("Rien à exporter : appliquez au moins un tampon ou écrivez un sommaire.", true);
         }
         self.rm_sync();
         self.sync_opts();
-        let Some(bytes) = &self.bytes else { return };
         let rm = if self.rm_apply && !self.place.is_empty() {
             Some(RmPlan { rm: self.rm.clone(), pages: self.place.iter().map(|(&i, &pl)| (i, (pl, self.folio_of(i)))).collect() })
         } else {
             None
         };
-        let plan = ExportPlan { rm, annexe: if self.an_active() { Some(self.opts.clone()) } else { None }, fill: self.opts.white_fill };
+        let plan = ExportPlan { rm, annexe: if self.an_active() { Some(self.opts.clone()) } else { None }, sommaire: (self.som_rows() > 0).then(|| self.som.clone()), fill: self.opts.white_fill };
         if !self.out_manual {
             self.out_name = self.auto_name();
         }
@@ -303,13 +379,26 @@ impl App {
         if self.path.as_deref() == Some(out.as_path()) {
             return self.say("Choisissez un autre nom : le fichier d'origine ne doit pas être remplacé.", true);
         }
-        match reemaker::export(bytes, &plan) {
+        let result = match (&self.bytes, &plan.sommaire) {
+            (Some(bytes), _) => reemaker::export(bytes, &plan),
+            (None, Some(som)) => sommaire::standalone(som)
+                .map(|data| (data, reemaker::Counts { sommaire: sommaire::layout(som).len(), ..Default::default() }))
+                .ok_or_else(|| "Impossible de créer le sommaire.".to_string()),
+            (None, None) => return,
+        };
+        match result {
             Err(e) => self.say(e, true),
             Ok((data, c)) => match std::fs::write(&out, data) {
                 Ok(()) => {
                     self.exported = true;
+                    let alone = self.bytes.is_none();
+                    let som = if c.sommaire > 0 { format!(", {} page(s) de sommaire", c.sommaire) } else { String::new() };
                     self.status = Status {
-                        text: format!("✔ {} cartouche(s) et {} tampon(s) Annexio : {}", c.cartouches, c.annexes, out.display()),
+                        text: if alone {
+                            format!("✔ {} page(s) de sommaire : {}", c.sommaire, out.display())
+                        } else {
+                            format!("✔ {} cartouche(s), {} tampon(s) Annexio{som} : {}", c.cartouches, c.annexes, out.display())
+                        },
                         err: false,
                         out: Some(out),
                     };

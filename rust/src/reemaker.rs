@@ -3,7 +3,8 @@
 //! Même logique que `stamps.js` (version web) : positions en fraction de la page *vue* (rotation incluse).
 
 use crate::{add_font_to_page, isolate_existing, media_box, parse_range, pdf_string, render_text, rotation, stamp_content, win_ansi, Options};
-use lopdf::{content::Content, dictionary, Document, Object, ObjectId};
+use crate::sommaire::{self, Som};
+use lopdf::{content::Content, Document, Object, ObjectId};
 use std::collections::BTreeMap;
 
 pub const REG_FONT: &str = "FRee";
@@ -87,7 +88,15 @@ fn reg_glyph(c: char) -> u32 {
         'À' | 'Â' => 667,
         'Ç' => 722,
         '–' => 556,
-        '—' => 1000,
+        '—' | '…' | 'Œ' | 'Æ' => 1000,
+        'œ' => 944,
+        'æ' => 889,
+        'Ô' | 'Ö' => 778,
+        '’' | '‘' => 222,
+        '\u{a0}' => 278,
+        '°' => 400,
+        '“' | '”' => 333,
+        '•' => 350,
         _ => 556,
     }
 }
@@ -461,6 +470,7 @@ pub struct RmPlan {
 pub struct ExportPlan {
     pub rm: Option<RmPlan>,
     pub annexe: Option<Options>,
+    pub sommaire: Option<Som>,
     pub fill: bool,
 }
 
@@ -468,9 +478,11 @@ pub struct ExportPlan {
 pub struct Counts {
     pub cartouches: usize,
     pub annexes: usize,
+    /// Pages de sommaire ajoutées.
+    pub sommaire: usize,
 }
 
-/// Dessine le cartouche ReeMaker puis le tampon Annexe sur le même document ; un seul PDF en sortie.
+/// Dessine le cartouche ReeMaker puis le tampon Annexe, ajoute le sommaire sur le même document ; un seul PDF en sortie.
 pub fn export(input: &[u8], plan: &ExportPlan) -> Result<(Vec<u8>, Counts), String> {
     let mut doc = Document::load_mem(input).map_err(|e| format!("PDF illisible : {e}"))?;
     if doc.is_encrypted() {
@@ -482,8 +494,7 @@ pub fn export(input: &[u8], plan: &ExportPlan) -> Result<(Vec<u8>, Counts), Stri
         Some(o) => Some(parse_range(&o.pages, n)?),
         None => None,
     };
-    let reg = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding" });
-    let bold = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica-Bold", "Encoding" => "WinAnsiEncoding" });
+    let (reg, bold) = sommaire::add_fonts(&mut doc);
     let mut counts = Counts::default();
     for (idx, (num, id)) in pages.iter().enumerate() {
         let mut content: Vec<u8> = Vec::new();
@@ -518,8 +529,11 @@ pub fn export(input: &[u8], plan: &ExportPlan) -> Result<(Vec<u8>, Counts), Stri
         doc.add_page_contents(*id, content).map_err(|e| e.to_string())?;
         isolate_existing(&mut doc, *id);
     }
+    if let Some(s) = &plan.sommaire {
+        counts.sommaire = sommaire::insert(&mut doc, s, reg, bold)?; // en dernier : les tampons suivent les pages d'origine
+    }
     if counts == Counts::default() {
-        return Err("Rien à exporter : aucun tampon à appliquer.".into());
+        return Err("Rien à exporter : aucun tampon ni sommaire à ajouter.".into());
     }
     let mut out = Vec::new();
     doc.save_to(&mut out).map_err(|e| e.to_string())?;
@@ -637,9 +651,9 @@ mod tests {
         for i in 0..4 {
             pages.insert(i, (Placement { fx: 0.55, fy: 0.05, orient: if i % 2 == 0 { 0 } else { 90 } }, 46 + i as u32));
         }
-        let plan = ExportPlan { rm: Some(RmPlan { rm, pages }), annexe: Some(Options { fx: 0.04, fy: 0.9, ..Options::default() }), fill: true };
+        let plan = ExportPlan { rm: Some(RmPlan { rm, pages }), annexe: Some(Options { fx: 0.04, fy: 0.9, ..Options::default() }), sommaire: None, fill: true };
         let (out, c) = export(&bytes, &plan).unwrap();
-        assert_eq!(c, Counts { cartouches: 4, annexes: 4 });
+        assert_eq!(c, Counts { cartouches: 4, annexes: 4, sommaire: 0 });
         let doc = Document::load_mem(&out).unwrap();
         let (_, id) = doc.get_pages().into_iter().next().unwrap();
         let text = String::from_utf8_lossy(&doc.get_page_content(id)).to_string();
@@ -648,5 +662,14 @@ mod tests {
             std::fs::write(p, &out).unwrap();
         }
         assert!(export(&bytes, &ExportPlan::default()).is_err());
+        // avec sommaire au début : les tampons restent sur les mêmes pages, avec les mêmes folios
+        let rows = vec![sommaire::Row { num: "1".into(), title: "Mise en œuvre".into(), folio: "46".into() }];
+        let (out, c) = export(&bytes, &ExportPlan { sommaire: Some(Som { rows, ..Som::default() }), ..plan }).unwrap();
+        assert_eq!(c, Counts { cartouches: 4, annexes: 4, sommaire: 1 });
+        let doc = Document::load_mem(&out).unwrap();
+        let ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
+        assert_eq!(ids.len(), 5);
+        assert!(doc.get_page_content(ids[0]).windows(4).any(|w| w == b"\x9cuvr")); // œ écrit en WinAnsi
+        assert!(String::from_utf8_lossy(&doc.get_page_content(ids[1])).contains("(Annexe 1 Folio 1/4) Tj"));
     }
 }

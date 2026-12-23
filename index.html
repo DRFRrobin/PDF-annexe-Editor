@@ -15,7 +15,8 @@
     <button type="button" class="chev" data-step="0"><i>1</i><span><b>Fichier</b><small></small></span></button>
     <button type="button" class="chev" data-step="1"><i>2</i><span><b>ReeMaker</b><small></small></span></button>
     <button type="button" class="chev" data-step="2"><i>3</i><span><b>Annexio</b><small></small></span></button>
-    <button type="button" class="chev" data-step="3"><i>4</i><span><b>Export</b><small></small></span></button>
+    <button type="button" class="chev" data-step="3"><i>4</i><span><b>Sommaire</b><small></small></span></button>
+    <button type="button" class="chev" data-step="4"><i>5</i><span><b>Export</b><small></small></span></button>
   </nav>
   <div class="tools"><button type="button" id="btnSettings" class="icon" title="Paramètres (Alt+,)" aria-label="Paramètres">⚙</button></div>
 </header>
@@ -41,6 +42,7 @@
         <input type="file" id="file" accept="application/pdf">
         <span id="dropText">Choisir un PDF<br><small>ou le glisser ici · Ctrl+O</small></span>
       </label>
+      <div class="btnrow"><button type="button" id="btnSomOnly">📋 Créer un sommaire seul, sans PDF</button></div>
       <p class="hint">Tout reste dans votre navigateur : le PDF n'est envoyé nulle part.</p>
     </div>
 
@@ -148,8 +150,36 @@
       </fieldset>
     </div>
 
-    <!-- 4 · Export -->
+    <!-- 4 · Sommaire -->
     <div class="step" data-step="3" hidden>
+      <h2>Sommaire <small>liste des annexes, en rouge</small></h2>
+      <div class="seg">
+        <label><input type="radio" name="soApply" value="1" checked> Ajouter un sommaire</label>
+        <label><input type="radio" name="soApply" value="0"> Ignorer cette étape</label>
+      </div>
+      <fieldset id="soFields">
+        <label>Format<select id="soStyle"><option value="table">Tableau (Annexe | Intitulé | Folio)</option><option value="list">Liste (Annexe 11 : Procédure A ....... F 42)</option></select></label>
+        <label>Titre<input id="soTitle" autocomplete="off"></label>
+        <h3>Annexes</h3>
+        <div class="sorows" id="soRows"></div>
+        <div class="row small">
+          <button type="button" class="sm" id="soAdd">＋ Ajouter une annexe</button>
+          <button type="button" class="sm" id="soFill" title="Reprend les numéros d'annexe de l'étape Annexio ; les intitulés déjà écrits sont gardés">Remplir n° et folios</button>
+          <button type="button" class="sm" id="soClear">Vider</button>
+        </div>
+        <p class="hint" id="soFillHint">« Remplir » reprend les annexes de l'étape Annexio, avec le folio ReeMaker de leur première page (ou son numéro de page sans foliotage). Entrée : ligne suivante.</p>
+        <div id="soPlace"><h3>Emplacement dans le PDF</h3>
+        <div class="row nowrap">
+          <select id="soPos" aria-label="Emplacement du sommaire"><option value="start">Au début</option><option value="after">Après la page</option><option value="end">À la fin</option></select>
+          <input id="soAfter" type="number" min="1" value="1" class="num" aria-label="Après la page">
+        </div></div>
+        <label class="inline">Taille du texte<input id="soSize" type="number" min="7" max="20" step="0.5" value="11" class="num"> pt</label>
+        <p class="hint" id="soInfo"></p>
+      </fieldset>
+    </div>
+
+    <!-- 5 · Export -->
+    <div class="step" data-step="4" hidden>
       <h2>Export</h2>
       <ul class="recap" id="recap"></ul>
       <label>Nom du fichier<input id="outName" autocomplete="off"></label>
@@ -167,6 +197,8 @@
       <button type="button" class="sm" id="zIn" title="Zoom avant (Ctrl + molette)">+</button>
       <button type="button" class="sm" id="zFit">Page entière</button>
       <button type="button" class="sm" id="zWidth">Largeur</button>
+      <span class="grow"></span>
+      <button type="button" class="sm" id="somToggle" hidden></button>
     </div>
     <div class="scroller" id="scroller">
       <div class="empty" id="empty">Aucun PDF chargé.</div>
@@ -175,6 +207,7 @@
         <div class="ov" id="ovC"></div>
         <div class="ov ann" id="ovA"></div>
       </div>
+      <div class="wrap" id="somWrap" hidden><canvas id="somCv" aria-label="Aperçu du sommaire"></canvas></div>
     </div>
   </section>
 </main>
@@ -209,6 +242,7 @@
 <script src="vendor/pdf-lib.min.js"></script>
 <script src="vendor/pdf.min.js"></script>
 <script src="stamps.js"></script>
+<script src="sommaire.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

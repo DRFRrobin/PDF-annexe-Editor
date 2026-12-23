@@ -38,6 +38,13 @@ pub struct Settings {
     /// version du cartouche : 0 = V0 (modèle d'origine), 1 = V1
     pub cart_ver: u8,
     pub name_tpl: String,
+    // sommaire (les annexes écrites dépendent du PDF : non mémorisées)
+    /// « table » ou « list »
+    pub som_style: String,
+    pub som_title: String,
+    pub som_size: f32,
+    /// « start », « after » ou « end »
+    pub som_pos: String,
     pub recents: Vec<String>,
 }
 
@@ -76,6 +83,10 @@ impl Default for Settings {
             keep_pos: true,
             cart_ver: 0,
             name_tpl: DEFAULT_NAME_TPL.into(),
+            som_style: "table".into(),
+            som_title: "Sommaire des annexes".into(),
+            som_size: 11.0,
+            som_pos: "start".into(),
             recents: Vec::new(),
         }
     }
@@ -118,6 +129,10 @@ impl Settings {
         kv("keep_pos", self.keep_pos.to_string());
         kv("cart_ver", self.cart_ver.to_string());
         kv("name_tpl", self.name_tpl.clone());
+        kv("som_style", self.som_style.clone());
+        kv("som_title", self.som_title.clone());
+        kv("som_size", self.som_size.to_string());
+        kv("som_pos", self.som_pos.clone());
         for r in &self.recents {
             kv("recent", r.clone());
         }
@@ -158,6 +173,10 @@ impl Settings {
                 "cart_ver" => s.cart_ver = if v == "1" { 1 } else { 0 },
                 "keep_pos" => s.keep_pos = v != "false",
                 "name_tpl" if !v.trim().is_empty() => s.name_tpl = if v == OLD_NAME_TPL { DEFAULT_NAME_TPL.into() } else { v.into() },
+                "som_style" => s.som_style = v.into(),
+                "som_title" => s.som_title = v.into(),
+                "som_size" => s.som_size = v.parse::<f32>().unwrap_or(11.0).clamp(7.0, 20.0),
+                "som_pos" => s.som_pos = v.into(),
                 "recent" if !v.is_empty() => recents.push(v.to_string()),
                 _ => {}
             }
@@ -216,6 +235,10 @@ mod tests {
         s.rm_tranches = "1,2".into();
         s.name_tpl = "[REE {ree}] = x".into(); // « = » dans la valeur
         s.ui_scale = 1.25;
+        s.som_style = "list".into();
+        s.som_title = "Liste".into();
+        s.som_size = 12.5;
+        s.som_pos = "end".into();
         s.recents = vec!["C:\\a b\\c.pdf".into(), "/tmp/d.pdf".into()];
         assert_eq!(Settings::from_text(&s.to_text()), s);
     }

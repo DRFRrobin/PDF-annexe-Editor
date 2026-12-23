@@ -184,6 +184,7 @@ impl App {
                     }
                 });
                 if resp.on_hover_text(format!("Page {}", i + 1)).clicked() {
+                    self.som_view = false; // étape Sommaire : montrer la page cliquée
                     goto = Some(i);
                 }
                 if current && self.scroll_thumb {
@@ -209,19 +210,9 @@ impl App {
         self.zoom_at = self.ctx.input(|i| i.time);
     }
 
-    // ───────────────────────── aperçu ─────────────────────────
+    // ───────────────────────── zoom ─────────────────────────
 
-    pub fn preview(&mut self, ui: &mut egui::Ui) {
-        self.preview_rect = ui.max_rect();
-        let Some((pw, ph)) = self.page.as_ref().map(|p| p.pts) else {
-            ui.centered_and_justified(|ui| {
-                ui.label("Aucun PDF chargé. Ctrl+O pour en ouvrir un, ou glissez-le ici.");
-            });
-            return;
-        };
-        let now = ui.ctx().input(|i| i.time);
-
-        // barre de zoom
+    fn zoom_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui.button("−").on_hover_text("Zoom arrière (Ctrl+molette)").clicked() {
                 self.zoom_by(0.8);
@@ -236,9 +227,21 @@ impl App {
             if ui.selectable_label(self.zoom == Zoom::FitWidth, "Largeur").clicked() {
                 self.zoom = Zoom::FitWidth;
             }
+            if self.bytes.is_some() && self.step == Step::Sommaire && self.som_apply {
+                let label = if self.som_view { "Voir le document" } else { "Voir le sommaire" };
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(label).clicked() {
+                        self.som_view = !self.som_view;
+                    }
+                });
+            }
         });
         ui.add_space(2.0);
+    }
 
+    /// Échelle d'affichage (pixels par point) et taille à l'écran d'une page de `pw` × `ph` points.
+    fn fit_zoom(&mut self, ui: &egui::Ui, pw: f32, ph: f32) -> (f32, Vec2) {
+        let now = ui.ctx().input(|i| i.time);
         let avail = ui.available_size();
         let fit_page = ((avail.x - 16.0) / pw).min((avail.y - 16.0) / ph).max(0.05);
         let fit_w = ((avail.x - 30.0) / pw).max(0.05);
@@ -258,6 +261,79 @@ impl App {
         self.k = k;
         let size = Vec2::new(pw * k, ph * k);
         self.scrollable = size.x > avail.x + 1.0 || size.y > avail.y + 1.0;
+        (k, size)
+    }
+
+    // ───────────────────────── aperçu du sommaire ─────────────────────────
+
+    pub fn som_label(&self) -> String {
+        match &self.som_cache {
+            Some(c) => format!("Sommaire {}/{}", c.idx + 1, c.count),
+            None => "Sommaire vide".into(),
+        }
+    }
+
+    /// Régénère et rend la page de sommaire affichée si le texte, la page ou l'échelle ont changé.
+    fn som_refresh(&mut self, ctx: &egui::Context, scale: f32) {
+        let fresh = self.som_cache.as_ref().is_some_and(|c| c.som == self.som && c.idx == self.som_cur && (c.scale - scale).abs() < 0.01);
+        if fresh {
+            return;
+        }
+        self.som_cache = None;
+        let Some(bytes) = sommaire::standalone(&self.som) else {
+            self.som_cur = 0;
+            return;
+        };
+        self.som_cur = self.som_cur.min(sommaire::layout(&self.som).len().saturating_sub(1));
+        match load_page(&bytes, self.som_cur, scale) {
+            Ok((page, count)) => {
+                let tex = ctx.load_texture("sommaire", page.image, Default::default());
+                self.som_cache = Some(SomCache { som: self.som.clone(), idx: self.som_cur, count, scale, tex });
+            }
+            Err(e) => self.say(e, true),
+        }
+    }
+
+    fn som_preview(&mut self, ui: &mut egui::Ui) {
+        self.zoom_bar(ui);
+        let (k, size) = self.fit_zoom(ui, sommaire::PAGE_W, sommaire::PAGE_H);
+        let need = (k * ui.ctx().pixels_per_point()).clamp(0.5, 4.0);
+        self.som_refresh(ui.ctx(), need);
+        egui::ScrollArea::both().id_salt("som").auto_shrink(false).show(ui, |ui| {
+            let total = Vec2::new(size.x.max(ui.available_width() - 2.0), size.y.max(ui.available_height() - 2.0));
+            let (area, _) = ui.allocate_exact_size(total, Sense::hover());
+            let rect = Rect::from_center_size(area.center(), size);
+            let painter = ui.painter_at(area);
+            painter.rect_filled(rect.expand(2.0), 0.0, Color32::from_black_alpha(70));
+            match &self.som_cache {
+                Some(c) => {
+                    painter.image(c.tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+                None => {
+                    painter.rect_filled(rect, 0.0, Color32::WHITE);
+                    let msg = "Écrivez au moins une annexe pour créer le sommaire.";
+                    painter.text(rect.center_top() + Vec2::new(0.0, size.y / 3.0), egui::Align2::CENTER_CENTER, msg, FontId::proportional(14.0 * k), Color32::GRAY);
+                }
+            }
+        });
+    }
+
+    // ───────────────────────── aperçu ─────────────────────────
+
+    pub fn preview(&mut self, ui: &mut egui::Ui) {
+        self.preview_rect = ui.max_rect();
+        if self.som_shown() {
+            return self.som_preview(ui);
+        }
+        let Some((pw, ph)) = self.page.as_ref().map(|p| p.pts) else {
+            ui.centered_and_justified(|ui| {
+                ui.label("Aucun PDF chargé. Ctrl+O pour en ouvrir un, ou glissez-le ici.");
+            });
+            return;
+        };
+        let now = ui.ctx().input(|i| i.time);
+        self.zoom_bar(ui);
+        let (k, size) = self.fit_zoom(ui, pw, ph);
 
         // netteté : re-rendu quand le zoom se stabilise
         let need = (k * ui.ctx().pixels_per_point()).clamp(0.5, 4.0).min(4096.0 / pw.max(ph));
