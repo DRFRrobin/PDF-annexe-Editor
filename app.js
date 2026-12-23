@@ -15,7 +15,7 @@ const DEF_RM = () => ({ apply: true, site: '', ree: '', indice: '', start: 1, ar
   mode: 'all', from: 1, to: 1, tranches: [0], zoom: 1.2, orient: 'auto' });
 const DEF_AN = () => ({ apply: true, annexe: '1', template: 'Annexe {annexe} Folio {n}/{total}', start: 1, total: '', size: 14,
   pages: '', breaks: [], fx: 0.04, fy: 0.93, margin: 20 });
-const DEF_SOM = () => ({ apply: true, title: 'Sommaire des annexes', size: 11, pos: 'start', after: 1, rows: [So.nextRow([])] });
+const DEF_SOM = () => ({ apply: true, style: 'table', title: 'Sommaire des annexes', size: 11, pos: 'start', after: 1, rows: [So.nextRow([])] });
 const DEF_SET = () => ({ theme: 'system', baseSize: 9, fill: true, keepPos: true, cartVer: '0', nameTpl: '[Folio {folios} de ][REE {ree}][ Tr {tranche}][ Ind {indice}]', saveDialog: true });
 const OLD_NAME_TPL = '[REE {ree}][ Tr {tranche}][ Ind {indice}]'; // ancien modèle par défaut : remplacé automatiquement
 
@@ -71,8 +71,10 @@ const rmView = () => ({ ...S.rm, baseSize: S.set.baseSize, cartVer: S.set.cartVe
 const anActive = () => S.an.apply && S.seen[2];
 const somView = () => ({ ...S.som, size: clampNum(S.som.size, 7, 20, 11) });
 const somPages = () => (S.som.apply && S.fonts ? So.layout(S.fonts, somView()) : []);
-const somShown = () => !!S.doc && S.step === 3 && S.somView && S.som.apply; // le sommaire remplace la page dans l'aperçu
+/** Le sommaire remplace la page dans l'aperçu (sans PDF : aussi à l'export). */
+const somShown = () => S.som.apply && (S.doc ? S.step === 3 && S.somView : S.step >= 3);
 function autoName() {
+  if (!S.doc) return (St.buildName('{nom}', { nom: S.som.title }) || 'Sommaire') + '.pdf'; // sommaire seul
   const idx = Object.keys(S.place).map(Number).sort((x, y) => x - y);
   return St.exportName(S.set.nameTpl, S.rm, baseName() || 'document', idx.length ? [folioOf(idx[0]), folioOf(idx[idx.length - 1])] : null);
 }
@@ -84,7 +86,7 @@ async function openFile(file) {
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const doc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
-    resetDocument();
+    resetDocument(!S.doc); // sommaire commencé sans PDF : gardé
     S.bytes = bytes; S.doc = doc; S.n = doc.numPages; S.name = file.name; S.cur = 0;
     S.rm.from = 1; S.rm.to = S.n; S.an.breaks = [];
     S.outManual = false; S.outName = autoName();
@@ -98,10 +100,11 @@ async function openFile(file) {
     say('Ce fichier n\'est pas un PDF lisible' + (/password/i.test(e.message) ? ' (protégé par un mot de passe)' : '') + '.', true);
   }
 }
-function resetDocument() {
+function resetDocument(keepRows) {
   S.bytes = null; S.doc = null; S.n = 0; S.vis = []; S.place = {}; S.skipped = {}; S.rmDone = false; S.last = null; S.run = null;
   S.orientCache = {}; S.exported = false; S.visited = Array(5).fill(false); S.seen = Array(5).fill(false); S.thumbToken++;
-  S.som.rows = [So.nextRow([])]; S.som.after = 1; S.somView = true; S.somCur = 0;
+  if (!keepRows) S.som.rows = [So.nextRow([])];
+  S.som.after = 1; S.somView = true; S.somCur = 0;
 }
 function closeFile() {
   resetDocument(); S.name = ''; S.step = 0;
@@ -119,10 +122,10 @@ function currentK(w, h) {
   return S.zoom.k;
 }
 async function renderPage() {
-  if (!S.doc) return;
   const my = ++renderToken, som = somShown();
-  $('wrap').hidden = som; $('somWrap').hidden = !som;
+  $('wrap').hidden = som || !S.doc; $('somWrap').hidden = !som; $('empty').hidden = som || !!S.doc;
   if (som) return renderSom();
+  if (!S.doc) return;
   const page = await S.doc.getPage(S.cur + 1);
   if (my !== renderToken) return; // un rendu plus récent a pris la main
   const vp1 = page.getViewport({ scale: 1 });
@@ -421,8 +424,9 @@ function nudge(dx, dy) {
 
 // ───────────────────────── étapes et interface ─────────────────────────
 const STEP_NAMES = ['Fichier', 'ReeMaker', 'Annexio', 'Sommaire', 'Export'];
+const stepOpen = i => i === 0 || i >= 3 || !!S.doc; // Sommaire et Export : possibles sans PDF
 async function setStep(i) {
-  if (i > 0 && !S.doc) return say('Ouvrez d\'abord un PDF.', true);
+  if (!stepOpen(i)) return say('Ouvrez d\'abord un PDF.', true);
   if (S.run && i !== 1 && !confirm('Le foliotage en cours sera annulé. Continuer ?')) return;
   if (S.run && i !== 1) await cancelRun();
   for (let j = 0; j < i; j++) S.visited[j] = true;
@@ -435,6 +439,7 @@ function showStepPanel() { $$('.step').forEach(p => { p.hidden = +p.dataset.step
 
 function chevState(i) {
   if (i === 0) return S.doc ? ['done', S.name + ' · ' + S.n + ' p.'] : ['', ''];
+  if (i < 3 && !S.doc) return ['', ''];
   if (i === 1) {
     if (!S.rm.apply) return S.visited[1] ? ['skip', 'ignoré'] : ['', ''];
     if (S.run) return ['', 'page ' + (S.run.pos + 1) + '/' + S.run.list.length];
@@ -457,15 +462,15 @@ function updateUI() {
     const [cls, sm] = chevState(i);
     b.className = 'chev' + (i === S.step ? ' on' : cls ? ' ' + cls : '');
     b.querySelector('small').textContent = sm;
-    b.disabled = i > 0 && !S.doc;
+    b.disabled = !stepOpen(i);
     if (i === S.step) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
     const dot = b.querySelector('i'); dot.textContent = (cls === 'done' && i !== S.step) ? '✓' : String(i + 1);
   });
   // bande fichier
-  $('fileInfo').textContent = S.doc ? '📄 ' + S.name + ' · ' + S.n + ' page(s)' : 'Aucun PDF — glissez-le dans la fenêtre ou cliquez sur « Choisir un PDF ».';
-  const som = somShown(), nSom = S.step === 3 ? somPages().length : 0, at = som ? S.somCur : S.cur, count = som ? nSom : S.n;
-  $('pageInd').textContent = !S.doc ? '' : !som ? 'Page ' + (at + 1) + '/' + count : count ? 'Sommaire ' + (at + 1) + '/' + count : 'Sommaire vide';
-  $('btnPrev').disabled = !S.doc || at === 0 || !!S.run; $('btnNext').disabled = !S.doc || at >= count - 1 || !!S.run; $('btnClose').hidden = !S.doc;
+  $('fileInfo').textContent = S.doc ? '📄 ' + S.name + ' · ' + S.n + ' page(s)' : somShown() ? '📋 Sommaire seul, sans PDF' : 'Aucun PDF — glissez-le dans la fenêtre ou cliquez sur « Choisir un PDF ».';
+  const som = somShown(), nSom = S.step >= 3 ? somPages().length : 0, at = som ? S.somCur : S.cur, count = som ? nSom : S.n;
+  $('pageInd').textContent = !S.doc && !som ? '' : !som ? 'Page ' + (at + 1) + '/' + count : count ? 'Sommaire ' + (at + 1) + '/' + count : 'Sommaire vide';
+  $('btnPrev').disabled = !(S.doc || som) || at === 0 || !!S.run; $('btnNext').disabled = !(S.doc || som) || at >= count - 1 || !!S.run; $('btnClose').hidden = !S.doc;
   $('dropText').innerHTML = S.doc ? '📄 ' + escapeHtml(S.name) + '<br><small>' + S.n + ' page(s) · cliquer pour changer</small>' : 'Choisir un PDF<br><small>ou le glisser ici · Ctrl+O</small>';
   // étape ReeMaker : formulaire / suivi
   $('rmForm').hidden = !!S.run; $('rmRun').hidden = !S.run;
@@ -477,7 +482,8 @@ function updateUI() {
   if (S.run) renderRunPanel();
   $('anFields').disabled = !S.an.apply;
   $('soFields').disabled = !S.som.apply; $('soAfter').hidden = S.som.pos !== 'after'; $('soAfter').max = S.n || 1;
-  $('soInfo').textContent = !S.doc || !nSom ? '' : nSom + ' page(s) A4 de sommaire, ajoutée(s) à l\'export. Les folios et tampons des autres pages ne changent pas.';
+  $('soInfo').textContent = !nSom ? '' : nSom + ' page(s) A4 de sommaire' + (S.doc ? ', ajoutée(s) à l\'export. Les folios et tampons des autres pages ne changent pas.' : ', exportée(s) dans un nouveau PDF.');
+  $('soPlace').hidden = $('soFill').hidden = $('soFillHint').hidden = !S.doc;
   $('somToggle').hidden = !S.doc || S.step !== 3 || !S.som.apply; $('somToggle').textContent = som ? 'Voir le document' : 'Voir le sommaire';
   if (S.step === 4) renderRecap();
   // bouton principal
@@ -509,11 +515,9 @@ function renderRunPanel() {
   const cur = box.querySelector('.cur'); if (cur) cur.scrollIntoView({ block: 'nearest' });
 }
 
-function canExport() { return !!S.doc && ((S.rm.apply && Object.keys(S.place).length > 0) || (anActive() && anSet().size > 0) || somPages().length > 0); }
+function canExport() { return somPages().length > 0 || !!S.doc && ((S.rm.apply && Object.keys(S.place).length > 0) || (anActive() && anSet().size > 0)); }
 function somPlace() { const at = So.insertIndex(S.som, S.n); return at === 0 ? 'au début' : at === S.n ? 'à la fin' : 'après la page ' + at; }
-function renderRecap() {
-  const ul = $('recap'); ul.replaceChildren();
-  const li = (ok, text) => { const e = mk('li', '', (ok === true ? '✓ ' : ok === 'warn' ? '⚠ ' : '⇥ ') + text); if (ok === 'warn') e.className = 'w'; ul.append(e); };
+function recapStamps(li) {
   li(true, 'Fichier : ' + S.name + ' (' + S.n + ' pages)');
   const placed = Object.keys(S.place).length;
   if (!S.rm.apply) li(false, 'ReeMaker : ignoré');
@@ -522,14 +526,19 @@ function renderRecap() {
   if (!S.an.apply) li(false, 'Annexio : ignoré');
   else if (!S.seen[2]) li(false, 'Annexio : étape non ouverte (aucun tampon ajouté)');
   else { let n = 0; try { n = anSet().size; } catch (_) { /* plage invalide */ } li(n > 0 ? true : 'warn', 'Annexio : tampon « ' + (St.annexText(S.an, 1, S.n)) + ' » sur ' + n + ' page(s)' + (S.an.breaks.length ? ' · ' + (S.an.breaks.length + 1) + ' annexes' : '')); }
+}
+function renderRecap() {
+  const ul = $('recap'); ul.replaceChildren();
+  const li = (ok, text) => { const e = mk('li', '', (ok === true ? '✓ ' : ok === 'warn' ? '⚠ ' : '⇥ ') + text); if (ok === 'warn') e.className = 'w'; ul.append(e); };
+  if (S.doc) recapStamps(li); else li(false, 'Fichier : aucun, sommaire seul');
   const nSom = somPages().length;
   if (!S.som.apply) li(false, 'Sommaire : ignoré');
   else if (!nSom) li(false, 'Sommaire : aucune annexe écrite (pas de page ajoutée)');
-  else li(true, 'Sommaire : ' + So.filled(S.som.rows).length + ' annexe(s) sur ' + nSom + ' page(s), ' + somPlace());
+  else li(true, 'Sommaire : ' + So.filled(S.som.rows).length + ' annexe(s) sur ' + nSom + ' page(s)' + (S.doc ? ', ' + somPlace() : ''));
   if (!S.outManual) S.outName = autoName();
   if (document.activeElement !== $('outName')) $('outName').value = S.outName;
   $('outAuto').hidden = !S.outManual;
-  $('outHint').textContent = S.outManual ? 'Nom modifié à la main.' : 'Nom automatique d\'après ReeMaker (REE, tranche, indice) ; modifiable.';
+  $('outHint').textContent = S.outManual ? 'Nom modifié à la main.' : !S.doc ? 'Nom automatique d\'après le titre du sommaire ; modifiable.' : 'Nom automatique d\'après ReeMaker (REE, tranche, indice) ; modifiable.';
 }
 
 // ───────────────────────── export ─────────────────────────
@@ -545,7 +554,7 @@ async function exportPdf() {
   }
   btn.disabled = true; $('primary').disabled = true; say('Export en cours…');
   try {
-    const doc = await PDFDocument.load(S.bytes, { ignoreEncryption: true });
+    const doc = S.doc ? await PDFDocument.load(S.bytes, { ignoreEncryption: true }) : await PDFDocument.create();
     const reg = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
     const set = anSet(), pages = doc.getPages();
     let nc = 0, na = 0;
@@ -562,7 +571,7 @@ async function exportPdf() {
       a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 8000);
     }
     S.exported = true;
-    const msg = '✔ Exporté : ' + name + ' (' + nc + ' cartouche(s), ' + na + ' tampon(s) Annexio' + (ns ? ', ' + ns + ' page(s) de sommaire' : '') + ').';
+    const msg = !S.doc ? '✔ Exporté : ' + name + ' (' + ns + ' page(s) de sommaire).' : '✔ Exporté : ' + name + ' (' + nc + ' cartouche(s), ' + na + ' tampon(s) Annexio' + (ns ? ', ' + ns + ' page(s) de sommaire' : '') + ').';
     $('exportMsg').textContent = msg; say(msg);
   } catch (e) { say('Export impossible : ' + e.message, true); }
   btn.disabled = false; updateUI();
@@ -575,7 +584,7 @@ const FIELDS = [
   ['rmFrom', 'rm', 'from', 'i'], ['rmTo', 'rm', 'to', 'i'], ['rmZoom', 'rm', 'zoom', 'f'], ['rmOrient', 'rm', 'orient', 's'],
   ['anAnnexe', 'an', 'annexe', 's'], ['anStart', 'an', 'start', 'i'], ['anTpl', 'an', 'template', 's'], ['anTotal', 'an', 'total', 's'],
   ['anSize', 'an', 'size', 'f'], ['anPages', 'an', 'pages', 's'], ['anMargin', 'an', 'margin', 'f'],
-  ['soTitle', 'som', 'title', 's'], ['soPos', 'som', 'pos', 's'], ['soAfter', 'som', 'after', 'i'], ['soSize', 'som', 'size', 'f'],
+  ['soStyle', 'som', 'style', 's'], ['soTitle', 'som', 'title', 's'], ['soPos', 'som', 'pos', 's'], ['soAfter', 'som', 'after', 'i'], ['soSize', 'som', 'size', 'f'],
 ];
 function syncForm() {
   for (const [id, grp, key, t] of FIELDS) { const el = $(id), v = S[grp][key]; if (t === 'b') el.checked = !!v; else el.value = v; }
@@ -631,6 +640,7 @@ function wire() {
   $$('input[name=rmApply]').forEach(r => r.addEventListener('change', () => { S.rm.apply = r.value === '1'; if (!S.rm.apply && S.run) cancelRun(); persist(); renderOverlays(); updateUI(); }));
   $$('input[name=anApply]').forEach(r => r.addEventListener('change', () => { S.an.apply = r.value === '1'; persist(); renderOverlays(); updateUI(); }));
   $$('input[name=soApply]').forEach(r => r.addEventListener('change', () => { S.som.apply = r.value === '1'; persist(); renderPage(); updateUI(); }));
+  $('btnSomOnly').onclick = async () => { await setStep(3); if (S.step === 3) focusSomRow(0); };
   $('soAdd').onclick = addSomRow; $('soFill').onclick = fillSom; $('somToggle').onclick = () => showSom(!S.somView);
   $('soClear').onclick = () => { if (So.filled(S.som.rows).some(r => r.title.trim()) && !confirm('Effacer toutes les lignes du sommaire ?')) return; S.som.rows = [So.nextRow([])]; buildSomRows(); somChanged(); };
   $$('input[name=rmMode]').forEach(r => r.addEventListener('change', () => { S.rm.mode = r.value; S.rmDone = false; persist(); updateUI(); }));
@@ -660,10 +670,10 @@ function wire() {
   // zoom
   $('zIn').onclick = () => setZoom('custom', S.zoom.k * 1.25); $('zOut').onclick = () => setZoom('custom', S.zoom.k * 0.8);
   $('zFit').onclick = () => setZoom('fit'); $('zWidth').onclick = () => setZoom('width');
-  addEventListener('resize', () => S.doc && S.zoom.mode !== 'custom' && setZoom(S.zoom.mode));
+  addEventListener('resize', () => (S.doc || somShown()) && S.zoom.mode !== 'custom' && setZoom(S.zoom.mode));
   const sc = $('scroller');
   sc.addEventListener('wheel', e => {
-    if (!S.doc) return;
+    if (!S.doc && !somShown()) return;
     if (e.ctrlKey) { e.preventDefault(); setZoom('custom', S.zoom.k * (e.deltaY < 0 ? 1.1 : 1 / 1.1)); return; }
     if (S.run || sc.scrollHeight > sc.clientHeight + 2 || sc.scrollWidth > sc.clientWidth + 2) { S.wheel = 0; return; }
     e.preventDefault(); S.wheel += e.deltaY;
@@ -696,7 +706,7 @@ function onKey(e) {
   if ($('settings').open) return;
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); $('file').click(); return; }
-  if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); if (S.step === 4) exportPdf(); else if (S.doc) setStep(4); return; }
+  if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); if (S.step === 4) exportPdf(); else if (S.doc || S.step === 3) setStep(4); return; }
   if (e.altKey && /^[1-5]$/.test(e.key)) { e.preventDefault(); setStep(+e.key - 1); return; }
   if (e.altKey && e.key === ',') { e.preventDefault(); $('settings').showModal(); return; }
   if (e.key === 'Escape') { if (typing) { t.blur(); return; } if (S.run) cancelRun(); return; }
@@ -705,7 +715,7 @@ function onKey(e) {
   if (S.run && S.step === 1 && e.key === 'Enter') { e.preventDefault(); validateRun(); return; }
   const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
   if (arrows[e.key] && !mod) { const s = e.shiftKey ? 10 : 1; if (nudge(arrows[e.key][0] * s, arrows[e.key][1] * s)) e.preventDefault(); return; }
-  if (!S.run && S.doc) {
+  if (!S.run && (S.doc || somShown())) {
     if (e.key === 'PageDown') { e.preventDefault(); turnPage(1); } else if (e.key === 'PageUp') { e.preventDefault(); turnPage(-1); }
     else if (e.key === 'Home') { e.preventDefault(); turnPage(-Infinity); } else if (e.key === 'End') { e.preventDefault(); turnPage(Infinity); }
   }

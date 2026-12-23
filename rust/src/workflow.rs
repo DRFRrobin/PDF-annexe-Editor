@@ -90,7 +90,7 @@ impl App {
     }
 
     pub fn can_export(&self) -> bool {
-        self.bytes.is_some() && ((self.rm_apply && !self.place.is_empty()) || (self.an_active() && !self.an_selected().is_empty()) || self.som_rows() > 0)
+        self.som_rows() > 0 || self.bytes.is_some() && ((self.rm_apply && !self.place.is_empty()) || (self.an_active() && !self.an_selected().is_empty()))
     }
 
     // ── sommaire ──
@@ -100,9 +100,13 @@ impl App {
         if self.som_apply { self.som.rows.iter().filter(|r| r.filled()).count() } else { 0 }
     }
 
-    /// Le sommaire remplace la page dans l'aperçu.
+    /// Le sommaire remplace la page dans l'aperçu (sans PDF : aussi à l'export).
     pub fn som_shown(&self) -> bool {
-        self.bytes.is_some() && self.step == Step::Sommaire && self.som_apply && self.som_view
+        self.som_apply
+            && match self.bytes {
+                Some(_) => self.step == Step::Sommaire && self.som_view,
+                None => matches!(self.step, Step::Sommaire | Step::Export),
+            }
     }
 
     pub fn som_place(&self) -> String {
@@ -261,8 +265,13 @@ impl App {
 
     // ── étapes ──
 
+    /// Fichier, Sommaire et Export sont accessibles sans PDF.
+    pub fn step_open(&self, s: Step) -> bool {
+        self.bytes.is_some() || !matches!(s, Step::Rm | Step::Annexe)
+    }
+
     pub fn set_step(&mut self, s: Step) {
-        if s != Step::File && self.bytes.is_none() {
+        if !self.step_open(s) {
             return self.say("Ouvrez d'abord un PDF.", true);
         }
         if self.run.is_some() && s != Step::Rm {
@@ -282,6 +291,7 @@ impl App {
     /// (état, résumé) d'une étape pour la barre à chevrons : état = "done" | "skip" | "".
     pub fn chev_state(&self, i: usize) -> (&'static str, String) {
         match i {
+            1 | 2 if self.bytes.is_none() => ("", String::new()),
             0 => {
                 if self.bytes.is_some() {
                     ("done", format!("{} · {} p.", self.name, self.n_pages))
@@ -323,6 +333,10 @@ impl App {
     // ── nom et export ──
 
     pub fn auto_name(&self) -> String {
+        if self.bytes.is_none() {
+            let name = reemaker::build_name("{nom}", &BTreeMap::from([("nom", self.som.title.clone())])); // sommaire seul
+            return format!("{}.pdf", if name.is_empty() { "Sommaire" } else { &name });
+        }
         let base = self.name.trim_end_matches(".pdf").trim_end_matches(".PDF");
         let folios = match (self.place.keys().next(), self.place.keys().next_back()) {
             (Some(&a), Some(&b)) => Some((self.folio_of(a), self.folio_of(b))),
@@ -337,7 +351,6 @@ impl App {
         }
         self.rm_sync();
         self.sync_opts();
-        let Some(bytes) = &self.bytes else { return };
         let rm = if self.rm_apply && !self.place.is_empty() {
             Some(RmPlan { rm: self.rm.clone(), pages: self.place.iter().map(|(&i, &pl)| (i, (pl, self.folio_of(i)))).collect() })
         } else {
@@ -366,14 +379,26 @@ impl App {
         if self.path.as_deref() == Some(out.as_path()) {
             return self.say("Choisissez un autre nom : le fichier d'origine ne doit pas être remplacé.", true);
         }
-        match reemaker::export(bytes, &plan) {
+        let result = match (&self.bytes, &plan.sommaire) {
+            (Some(bytes), _) => reemaker::export(bytes, &plan),
+            (None, Some(som)) => sommaire::standalone(som)
+                .map(|data| (data, reemaker::Counts { sommaire: sommaire::layout(som).len(), ..Default::default() }))
+                .ok_or_else(|| "Impossible de créer le sommaire.".to_string()),
+            (None, None) => return,
+        };
+        match result {
             Err(e) => self.say(e, true),
             Ok((data, c)) => match std::fs::write(&out, data) {
                 Ok(()) => {
                     self.exported = true;
+                    let alone = self.bytes.is_none();
                     let som = if c.sommaire > 0 { format!(", {} page(s) de sommaire", c.sommaire) } else { String::new() };
                     self.status = Status {
-                        text: format!("✔ {} cartouche(s), {} tampon(s) Annexio{som} : {}", c.cartouches, c.annexes, out.display()),
+                        text: if alone {
+                            format!("✔ {} page(s) de sommaire : {}", c.sommaire, out.display())
+                        } else {
+                            format!("✔ {} cartouche(s), {} tampon(s) Annexio{som} : {}", c.cartouches, c.annexes, out.display())
+                        },
                         err: false,
                         out: Some(out),
                     };

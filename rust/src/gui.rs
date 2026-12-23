@@ -13,7 +13,7 @@ use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 use annexio::reemaker::{Placement, Rm};
-use annexio::sommaire::{self, Pos, Som};
+use annexio::sommaire::{self, Pos, Som, Style};
 use annexio::{annex_info, box_size, parse_range, render_text, Options};
 use settings::Settings;
 use workflow::{Run, Step};
@@ -325,6 +325,7 @@ impl App {
             size_s: s.size.clone(),
             margin: s.margin,
             som: Som {
+                style: if s.som_style == "list" { Style::List } else { Style::Table },
                 title: s.som_title.clone(),
                 size: s.som_size,
                 pos: match s.som_pos.as_str() {
@@ -412,6 +413,7 @@ impl App {
             cart_ver: self.rm.cart_ver,
             keep_pos: self.keep_pos,
             name_tpl: self.name_tpl.clone(),
+            som_style: if self.som.style == Style::List { "list" } else { "table" }.into(),
             som_title: self.som.title.clone(),
             som_size: self.som.size,
             som_pos: match self.som.pos {
@@ -564,7 +566,9 @@ impl App {
         self.out_name.clear();
         self.visited = [true, false, false, false, false];
         self.seen = [true, false, false, false, false];
-        self.som.rows = vec![sommaire::next_row(&[])];
+        if self.bytes.is_some() {
+            self.som.rows = vec![sommaire::next_row(&[])]; // commencé sans PDF : gardé
+        }
         self.som_after = 1;
         self.som_cur = 0;
         if matches!(self.som.pos, Pos::After(_)) {
@@ -747,7 +751,7 @@ impl App {
                 redo = i.consume_key(Modifiers::COMMAND, Key::Y) || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
                 undo = i.consume_key(Modifiers::COMMAND, Key::Z);
                 brk = i.consume_key(Modifiers::NONE, Key::N);
-                if has_doc {
+                if has_doc || self.som_shown() {
                     if !running {
                         nav += i.consume_key(Modifiers::NONE, Key::PageDown) as i32;
                         nav -= i.consume_key(Modifiers::NONE, Key::PageUp) as i32;
@@ -778,7 +782,7 @@ impl App {
         if settings_toggle {
             self.settings_open = !self.settings_open;
         }
-        if save && has_doc {
+        if save && (has_doc || self.step.idx() >= Step::Sommaire.idx()) {
             if self.step == Step::Export {
                 self.export();
             } else {
@@ -843,7 +847,7 @@ impl App {
     /// Molette sur l'aperçu : change de page (sauf si la page est agrandie et défile, ou pendant le foliotage).
     fn wheel_pages(&mut self, ctx: &egui::Context) {
         let over = ctx.pointer_hover_pos().is_some_and(|p| self.preview_rect.contains(p));
-        if self.bytes.is_none() || !over || self.scrollable || self.run.is_some() {
+        if (self.bytes.is_none() && !self.som_shown()) || !over || self.scrollable || self.run.is_some() {
             self.wheel = 0.0;
             return;
         }

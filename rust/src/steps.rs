@@ -22,7 +22,7 @@ impl App {
             for (i, step) in Step::ALL.into_iter().enumerate() {
                 let (state, summary) = self.chev_state(i);
                 let on = step == self.step;
-                let enabled = i == 0 || self.bytes.is_some();
+                let enabled = self.step_open(step);
                 let (bg, fg) = if on {
                     (if dark { Color32::from_rgb(43, 134, 176) } else { Color32::from_rgb(10, 85, 120) }, Color32::WHITE)
                 } else if state == "done" {
@@ -103,6 +103,16 @@ impl App {
                         self.close();
                     }
                 });
+            } else if self.som_shown() {
+                ui.label(RichText::new("📋 Sommaire seul, sans PDF").strong());
+                let count = self.som_cache.as_ref().map_or(0, |c| c.count);
+                if ui.add_enabled(self.som_cur > 0, egui::Button::new("‹")).on_hover_text("Page précédente (Page préc.)").clicked() {
+                    self.step_page(-1);
+                }
+                ui.label(self.som_label());
+                if ui.add_enabled(self.som_cur + 1 < count, egui::Button::new("›")).on_hover_text("Page suivante (Page suiv.)").clicked() {
+                    self.step_page(1);
+                }
             } else {
                 ui.label("Aucun PDF — glissez-le dans la fenêtre ou cliquez sur « Ouvrir un PDF… » (Ctrl+O).");
             }
@@ -132,6 +142,13 @@ impl App {
             self.pick_and_open();
         }
         ui.small("ou glissez un PDF dans la fenêtre. Tout reste sur votre ordinateur.");
+        if self.bytes.is_none() {
+            ui.add_space(4.0);
+            if ui.button("📋 Créer un sommaire seul, sans PDF").clicked() {
+                self.set_step(Step::Sommaire);
+                self.som_focus = Some(0);
+            }
+        }
         if !self.recents.is_empty() {
             ui.separator();
             ui.label(RichText::new("Fichiers récents").strong());
@@ -442,11 +459,17 @@ impl App {
         });
         ui.add_enabled_ui(self.som_apply, |ui| {
             ui.horizontal(|ui| {
+                ui.label("Format");
+                ui.radio_value(&mut self.som.style, Style::Table, "Tableau").on_hover_text("Annexe | Intitulé | Folio");
+                ui.radio_value(&mut self.som.style, Style::List, "Liste").on_hover_text("Annexe 11 : Procédure A ....... F 42");
+            });
+            ui.horizontal(|ui| {
                 ui.label("Titre");
                 ui.add(egui::TextEdit::singleline(&mut self.som.title).desired_width(f32::INFINITY));
             });
             ui.separator();
             ui.label(RichText::new("Annexes").strong());
+            let has_doc = self.bytes.is_some();
             const NUM_W: f32 = 38.0;
             const FOLIO_W: f32 = 44.0;
             const BTN_W: f32 = 20.0;
@@ -503,7 +526,7 @@ impl App {
                     add = true;
                     self.som_focus = Some(self.som.rows.len());
                 }
-                if ui.button("Remplir n° et folios").on_hover_text("Reprend les numéros d'annexe de l'étape Annexio ; les intitulés déjà écrits sont gardés").clicked() {
+                if has_doc && ui.button("Remplir n° et folios").on_hover_text("Reprend les numéros d'annexe de l'étape Annexio ; les intitulés déjà écrits sont gardés").clicked() {
                     self.fill_som();
                 }
                 if ui.button("Vider").clicked() {
@@ -515,28 +538,35 @@ impl App {
                 let r = sommaire::next_row(&self.som.rows);
                 self.som.rows.push(r);
             }
-            ui.small("« Remplir » reprend les annexes de l'étape Annexio, avec le folio ReeMaker de leur première page (ou son numéro de page sans foliotage). Entrée : ligne suivante.");
+            if has_doc {
+                ui.small("« Remplir » reprend les annexes de l'étape Annexio, avec le folio ReeMaker de leur première page (ou son numéro de page sans foliotage). Entrée : ligne suivante.");
+                self.som_pos_ui(ui);
+            }
             ui.separator();
-            ui.label(RichText::new("Emplacement dans le PDF").strong());
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut self.som.pos, Pos::Start, "Au début");
-                ui.radio_value(&mut self.som.pos, Pos::End, "À la fin");
-            });
-            ui.horizontal(|ui| {
-                let after = matches!(self.som.pos, Pos::After(_));
-                if ui.radio(after, "Après la page").clicked() {
-                    self.som.pos = Pos::After(self.som_after);
-                }
-                if ui.add_enabled(after, egui::DragValue::new(&mut self.som_after).range(1..=self.n_pages.max(1))).changed() {
-                    self.som.pos = Pos::After(self.som_after);
-                }
-            });
             ui.horizontal(|ui| {
                 ui.label("Taille du texte");
                 ui.add(egui::DragValue::new(&mut self.som.size).range(7.0..=20.0).speed(0.1).fixed_decimals(1).suffix(" pt"));
             });
-            if self.som_rows() > 0 {
+            if has_doc && self.som_rows() > 0 {
                 ui.small("Pages A4 ajoutées à l'export. Les folios et tampons des autres pages ne changent pas.");
+            }
+        });
+    }
+
+    fn som_pos_ui(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.label(RichText::new("Emplacement dans le PDF").strong());
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.som.pos, Pos::Start, "Au début");
+            ui.radio_value(&mut self.som.pos, Pos::End, "À la fin");
+        });
+        ui.horizontal(|ui| {
+            let after = matches!(self.som.pos, Pos::After(_));
+            if ui.radio(after, "Après la page").clicked() {
+                self.som.pos = Pos::After(self.som_after);
+            }
+            if ui.add_enabled(after, egui::DragValue::new(&mut self.som_after).range(1..=self.n_pages.max(1))).changed() {
+                self.som.pos = Pos::After(self.som_after);
             }
         });
     }
@@ -550,24 +580,30 @@ impl App {
                 ui.label(text);
             });
         };
-        line(ui, "✓", GREEN, format!("Fichier : {} ({} pages)", self.name, self.n_pages));
-        if !self.rm_apply {
-            line(ui, "⇥", Color32::GRAY, "ReeMaker : ignoré".into());
-        } else if self.rm_done {
-            line(ui, "✓", GREEN, format!("ReeMaker : cartouche sur {} page(s), folios {}", self.place.len(), self.folio_range()));
+        let alone = self.bytes.is_none();
+        if alone {
+            line(ui, "⇥", Color32::GRAY, "Fichier : aucun, sommaire seul".into());
         } else {
-            line(ui, "⚠", Color32::from_rgb(199, 125, 0), format!("ReeMaker : foliotage non terminé ({} page(s) posée(s))", self.place.len()));
-        }
-        if !self.an_apply {
-            line(ui, "⇥", Color32::GRAY, "Annexio : ignoré".into());
-        } else if !self.seen[Step::Annexe.idx()] {
-            line(ui, "⇥", Color32::GRAY, "Annexio : étape non ouverte (aucun tampon ajouté)".into());
-        } else {
-            line(ui, "✓", GREEN, format!("Annexio : « {} » sur {} page(s)", render_text(&self.opts, 1, self.n_pages.max(1) as u32), self.an_selected().len()));
+            line(ui, "✓", GREEN, format!("Fichier : {} ({} pages)", self.name, self.n_pages));
+            if !self.rm_apply {
+                line(ui, "⇥", Color32::GRAY, "ReeMaker : ignoré".into());
+            } else if self.rm_done {
+                line(ui, "✓", GREEN, format!("ReeMaker : cartouche sur {} page(s), folios {}", self.place.len(), self.folio_range()));
+            } else {
+                line(ui, "⚠", Color32::from_rgb(199, 125, 0), format!("ReeMaker : foliotage non terminé ({} page(s) posée(s))", self.place.len()));
+            }
+            if !self.an_apply {
+                line(ui, "⇥", Color32::GRAY, "Annexio : ignoré".into());
+            } else if !self.seen[Step::Annexe.idx()] {
+                line(ui, "⇥", Color32::GRAY, "Annexio : étape non ouverte (aucun tampon ajouté)".into());
+            } else {
+                line(ui, "✓", GREEN, format!("Annexio : « {} » sur {} page(s)", render_text(&self.opts, 1, self.n_pages.max(1) as u32), self.an_selected().len()));
+            }
         }
         match self.som_rows() {
             _ if !self.som_apply => line(ui, "⇥", Color32::GRAY, "Sommaire : ignoré".into()),
             0 => line(ui, "⇥", Color32::GRAY, "Sommaire : aucune annexe écrite (pas de page ajoutée)".into()),
+            n if alone => line(ui, "✓", GREEN, format!("Sommaire : {n} annexe(s) sur {} page(s)", sommaire::layout(&self.som).len())),
             n => line(ui, "✓", GREEN, format!("Sommaire : {n} annexe(s) sur {} page(s), {}", sommaire::layout(&self.som).len(), self.som_place())),
         }
         ui.separator();
@@ -584,6 +620,8 @@ impl App {
                 if ui.small_button("↺ Nom automatique").clicked() {
                     self.out_manual = false;
                 }
+            } else if alone {
+                ui.small("Nom automatique d'après le titre du sommaire ; modifiable.");
             } else {
                 ui.small("Nom automatique d'après ReeMaker (REE, tranche, indice) ; modifiable.");
             }

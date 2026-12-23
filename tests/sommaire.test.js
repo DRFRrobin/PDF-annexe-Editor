@@ -37,6 +37,28 @@ const { PDFDocument, StandardFonts, degrees } = PDFLib;
   const huge = So.layout(fonts, som([{ num: '1', title: 'mot '.repeat(6000), folio: '1' }], { size: 20 }));
   assert.strictEqual(huge.flatMap(texts).join(' ').match(/\bmot\b/g).length, 6000);
 
+  // format liste : « Annexe 11 : Procédure A . . . . F 42 »
+  const ab = So.layout(fonts, som([{ num: '11', title: 'Procédure A', folio: '42' }, { num: 'annexe 12', title: 'Procédure B', folio: 'F 53' }, { num: '', title: 'Sans numéro ni folio', folio: '' }], { style: 'list' }));
+  assert.strictEqual(ab.length, 1); assert.deepStrictEqual(ab[0].lines, []);
+  assert.deepStrictEqual(texts(ab[0]).map(t => t.replace(/^[. ]+$/, '...')), ['Sommaire des annexes', 'Annexe 11 : Procédure A', '...', 'F 42', 'annexe 12 : Procédure B', '...', 'F 53', 'Sans numéro ni folio']);
+  const list = So.layout(fonts, som(many, { style: 'list' })), lt = list.flatMap(texts).join(' ');
+  assert.ok(list.length > 1);
+  for (let i = 0; i < 80; i++) assert.ok(new RegExp('T' + (i + 1) + '\\b').test(lt) && lt.includes('F ' + (100 + i * 4)), 'annexe ' + (i + 1));
+  for (const p of list) {
+    const byLine = {};
+    for (const t of p.texts) {
+      const end = t.x + St.width(t.bold ? fonts.bold : fonts.reg, t.s, t.size);
+      assert.ok(t.x >= So.PAGE.margin && end <= So.PAGE.w - So.PAGE.margin + 0.01 && t.y <= So.PAGE.h - So.PAGE.margin, t.s);
+      assert.ok(t.x >= (byLine[t.y] || 0), 'chevauchement : ' + t.s); byLine[t.y] = end;
+    }
+  }
+  assert.strictEqual(So.layout(fonts, som([{ num: '1', title: 'mot '.repeat(6000), folio: '1' }], { size: 20, style: 'list' })).flatMap(texts).join(' ').match(/\bmot\b/g).length, 6000);
+
+  // sommaire seul, dans un document vide
+  const alone = await PDFDocument.create(), af = { reg: await alone.embedFont(StandardFonts.Helvetica), bold: await alone.embedFont(StandardFonts.HelveticaBold) };
+  So.insert(alone, af, som(many, { pos: 'after', after: 3, style: 'list' }));
+  assert.strictEqual((await PDFDocument.load(await alone.save())).getPageCount(), list.length);
+
   // place dans le document
   assert.deepStrictEqual([['start'], ['end'], ['after', 2], ['after', 99], ['after', '']].map(([pos, after]) => So.insertIndex({ pos, after }, 5)), [0, 5, 2, 5, 1]);
 
@@ -56,5 +78,5 @@ const { PDFDocument, StandardFonts, degrees } = PDFLib;
   assert.strictEqual(Math.round(back.getPage(1).getWidth()), 595);
   assert.strictEqual(back.getPage(1).getRotation().angle, 0);
   if (process.env.OUT) require('fs').writeFileSync(process.env.OUT, await doc.save());
-  console.log('sommaire.test.js : OK (' + k + ' pages)');
+  console.log('sommaire.test.js : OK (tableau ' + k + ' pages, liste ' + list.length + ' pages)');
 })().catch(e => { console.error(e); process.exit(1); });

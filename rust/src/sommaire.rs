@@ -1,4 +1,5 @@
 //! Pages de sommaire des annexes (n° d'annexe · intitulé · folio de début), en rouge, insérées dans le PDF.
+//! Deux formats : tableau, ou liste « Annexe 11 : Procédure A . . . . F 42 ».
 //! Même mise en page que `sommaire.js` (version web) : A4 portrait, cotes en points, origine en haut à gauche.
 
 use crate::{add_font_to_page, pdf_string, reemaker::{reg_width, REG_FONT}, text_width, win_ansi, FONT_NAME};
@@ -32,8 +33,15 @@ pub enum Pos {
     End,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    Table,
+    List,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Som {
+    pub style: Style,
     pub title: String,
     pub size: f32,
     pub pos: Pos,
@@ -42,7 +50,7 @@ pub struct Som {
 
 impl Default for Som {
     fn default() -> Self {
-        Som { title: "Sommaire des annexes".into(), size: 11.0, pos: Pos::Start, rows: vec![next_row(&[])] }
+        Som { style: Style::Table, title: "Sommaire des annexes".into(), size: 11.0, pos: Pos::Start, rows: vec![next_row(&[])] }
     }
 }
 
@@ -94,6 +102,98 @@ pub fn wrap(text: &str, bold: bool, size: f32, max: f32) -> Vec<String> {
     out
 }
 
+/// Ajoute une page avec son titre ; renvoie la hauteur où commence la suite.
+fn start_page(title: &str, size: f32, pages: &mut Vec<Page>) -> f32 {
+    let mut pg = Page::default();
+    let mut y = MARGIN;
+    let title = title.trim();
+    if !title.is_empty() {
+        let (ts, inner) = (size * 1.6, PAGE_W - 2.0 * MARGIN);
+        let title = if pages.is_empty() { title.to_string() } else { format!("{title} (suite)") };
+        for l in wrap(&title, true, ts, inner).into_iter().take(3) {
+            let x = MARGIN + (inner - width(&l, true, ts)) / 2.0;
+            pg.texts.push(Text { s: l, x, y: y + ts, size: ts, bold: true });
+            y += ts * 1.3;
+        }
+        y += size * 1.5;
+    }
+    pages.push(pg);
+    y
+}
+
+/// Textes du format liste (début, intitulé, folio) ; « Annexe » et « F » ne sont pas répétés s'ils sont déjà écrits.
+fn list_texts(r: &Row) -> (String, &str, String) {
+    let (num, title, folio) = (r.num.trim(), r.title.trim(), r.folio.trim());
+    let mut head = match num {
+        "" => String::new(),
+        n if n.to_lowercase().starts_with("annexe") => n.to_string(),
+        n => format!("Annexe {n}"),
+    };
+    if !head.is_empty() && !title.is_empty() {
+        head.push_str(" : ");
+    }
+    let folio = if folio.is_empty() || folio.starts_with(['f', 'F']) { folio.to_string() } else { format!("F {folio}") };
+    (head, title, folio)
+}
+
+/// Format liste : « Annexe 11 : Procédure A . . . . F 42 », folios alignés à droite de la page.
+fn list_pages(som: &Som, rows: &[&Row]) -> Vec<Page> {
+    const DOT: &str = ". ";
+    let s = som.size;
+    let w = |t: &str| reg_width(t, s);
+    let (lh, gap, bottom, inner) = (s * 1.3, s * 0.9, PAGE_H - MARGIN - FOOTER, PAGE_W - 2.0 * MARGIN);
+    let items: Vec<_> = rows.iter().map(|r| list_texts(r)).collect();
+    let wf = (items.iter().map(|(_, _, f)| w(f)).fold(0.0, f32::max) + 0.5).min(inner / 3.0);
+    let xf = MARGIN + inner - wf;
+    let (dw, dots_end) = (w(DOT), xf - s * 0.6);
+    let max = dots_end - MARGIN - 4.0 * dw;
+    let mut pages = Vec::new();
+    let mut y = start_page(&som.title, s, &mut pages);
+    let mut fresh = true; // rien sous le titre de la page courante
+    for (head, title, folio) in &items {
+        // lignes de l'annexe : la suite d'un long intitulé est alignée sous son début
+        let wh = w(head);
+        let mut lines: Vec<Vec<(String, f32)>> = if wh <= inner / 3.0 {
+            let part = |(k, t): (usize, String)| vec![if k == 0 { (format!("{head}{t}"), MARGIN) } else { (t, MARGIN + wh) }];
+            wrap(title, false, s, max - wh).into_iter().enumerate().map(part).collect()
+        } else {
+            wrap(&format!("{head}{title}"), false, s, max).into_iter().map(|t| vec![(t, MARGIN)]).collect()
+        };
+        if lines.is_empty() {
+            lines.push(if head.is_empty() { vec![] } else { vec![(head.clone(), MARGIN)] });
+        }
+        for (k, t) in wrap(folio, false, s, wf).into_iter().enumerate() {
+            if k > 0 {
+                lines.push(vec![]);
+            }
+            let Some(line) = lines.last_mut() else { break };
+            if k == 0 {
+                let end = line.first().map_or(MARGIN, |(t, x)| x + w(t));
+                let n = ((dots_end - end - s * 0.4) / dw).floor().max(0.0) as usize;
+                if n > 0 {
+                    line.push((DOT.repeat(n).trim_end().to_string(), dots_end - n as f32 * dw)); // même bord droit : points alignés d'une ligne à l'autre
+                }
+            }
+            line.push((t, xf));
+        }
+        if y + lines.len() as f32 * lh > bottom && !fresh {
+            y = start_page(&som.title, s, &mut pages);
+        }
+        for line in lines {
+            if y + lh > bottom {
+                y = start_page(&som.title, s, &mut pages);
+            }
+            if let Some(pg) = pages.last_mut() {
+                pg.texts.extend(line.into_iter().map(|(t, x)| Text { s: t, x, y: y + s, size: s, bold: false }));
+            }
+            y += lh;
+        }
+        y += gap;
+        fresh = false;
+    }
+    pages
+}
+
 /// Tableau en cours de dessin.
 struct Table {
     title: String,
@@ -111,23 +211,11 @@ impl Table {
     }
 
     fn new_page(&mut self) {
-        let (s, inner) = (self.size, PAGE_W - 2.0 * MARGIN);
-        let mut pg = Page::default();
-        self.y = MARGIN;
-        let title = self.title.trim();
-        if !title.is_empty() {
-            let ts = s * 1.6;
-            let title = if self.pages.is_empty() { title.to_string() } else { format!("{title} (suite)") };
-            for l in wrap(&title, true, ts, inner).into_iter().take(3) {
-                let x = MARGIN + (inner - width(&l, true, ts)) / 2.0;
-                pg.texts.push(Text { s: l, x, y: self.y + ts, size: ts, bold: true });
-                self.y += ts * 1.3;
-            }
-            self.y += s * 1.5;
-        }
+        self.y = start_page(&self.title, self.size, &mut self.pages);
         self.top = self.y;
-        pg.lines.push([MARGIN, self.y, MARGIN + inner, self.y]);
-        self.pages.push(pg);
+        if let Some(pg) = self.pages.last_mut() {
+            pg.lines.push([self.x[0], self.y, self.x[3], self.y]);
+        }
         self.row(&HEAD.map(|h| vec![h.to_string()]), true);
     }
 
@@ -155,12 +243,28 @@ impl Table {
     }
 }
 
-/// Mise en page. Tableau trop long : pages suivantes automatiques, titre « (suite) », en-tête répété et pagination.
+/// Mise en page. Sommaire trop long : pages suivantes automatiques, avec titre « (suite) » et pagination.
 pub fn layout(som: &Som) -> Vec<Page> {
     let rows: Vec<&Row> = som.rows.iter().filter(|r| r.filled()).collect();
     if rows.is_empty() {
         return Vec::new();
     }
+    let mut pages = match som.style {
+        Style::Table => table_pages(som, &rows),
+        Style::List => list_pages(som, &rows),
+    };
+    let count = pages.len();
+    if count > 1 {
+        for (i, p) in pages.iter_mut().enumerate() {
+            let s = format!("{}/{count}", i + 1);
+            p.texts.push(Text { x: (PAGE_W - reg_width(&s, 9.0)) / 2.0, y: PAGE_H - MARGIN, size: 9.0, bold: false, s });
+        }
+    }
+    pages
+}
+
+/// Format tableau, en-tête répété sur chaque page.
+fn table_pages(som: &Som, rows: &[&Row]) -> Vec<Page> {
     let s = som.size;
     let (pad, lh, bottom) = (s * 0.5, s * 1.3, PAGE_H - MARGIN - FOOTER);
     let col = |head: &str, get: fn(&Row) -> &str, cap: f32| {
@@ -194,15 +298,7 @@ pub fn layout(som: &Som) -> Vec<Page> {
         }
     }
     t.close_page();
-    let mut pages = t.pages;
-    let count = pages.len();
-    if count > 1 {
-        for (i, p) in pages.iter_mut().enumerate() {
-            let s = format!("{}/{count}", i + 1);
-            p.texts.push(Text { x: (PAGE_W - reg_width(&s, 9.0)) / 2.0, y: PAGE_H - MARGIN, size: 9.0, bold: false, s });
-        }
-    }
-    pages
+    t.pages
 }
 
 fn content(p: &Page) -> Vec<u8> {
@@ -375,6 +471,29 @@ mod tests {
         }
         assert_eq!(wrap(&"X".repeat(300), false, 11.0, 200.0).concat(), "X".repeat(300));
         let huge = layout(&Som { size: 20.0, rows: vec![row("1", &"mot ".repeat(6000), "1")], ..Som::default() });
+        assert_eq!(huge.iter().flat_map(|p| &p.texts).flat_map(|t| t.s.split(' ')).filter(|w| *w == "mot").count(), 6000);
+    }
+
+    #[test]
+    fn format_liste() {
+        let rows = vec![row("11", "Procédure A", "42"), row("annexe 12", "Procédure B", "F 53"), row("", "Sans numéro ni folio", "")];
+        let p = layout(&Som { style: Style::List, rows, ..Som::default() });
+        assert!(p.len() == 1 && p[0].lines.is_empty());
+        let t: Vec<&str> = p[0].texts.iter().map(|t| if t.s.starts_with('.') { "..." } else { t.s.as_str() }).collect();
+        assert_eq!(t, ["Sommaire des annexes", "Annexe 11 : Procédure A", "...", "F 42", "annexe 12 : Procédure B", "...", "F 53", "Sans numéro ni folio"]);
+
+        let pages = layout(&Som { style: Style::List, ..many() });
+        assert_eq!(pages.len(), 4); // comme la version web
+        let words: Vec<&str> = pages.iter().flat_map(|p| &p.texts).flat_map(|t| t.s.split(' ')).collect();
+        assert!((1..=80).all(|i| words.contains(&format!("T{i}").as_str())));
+        for p in &pages {
+            for (i, t) in p.texts.iter().enumerate() {
+                let end = t.x + width(&t.s, t.bold, t.size);
+                assert!(t.x >= MARGIN && end <= PAGE_W - MARGIN + 0.01 && t.y <= PAGE_H - MARGIN, "{t:?}");
+                assert!(p.texts[i + 1..].iter().all(|u| u.y != t.y || u.x >= end), "chevauchement : {t:?}");
+            }
+        }
+        let huge = layout(&Som { style: Style::List, size: 20.0, rows: vec![row("1", &"mot ".repeat(6000), "1")], ..Som::default() });
         assert_eq!(huge.iter().flat_map(|p| &p.texts).flat_map(|t| t.s.split(' ')).filter(|w| *w == "mot").count(), 6000);
     }
 

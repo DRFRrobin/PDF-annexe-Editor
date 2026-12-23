@@ -1,4 +1,5 @@
 /* Annexio — pages de sommaire des annexes (n° d'annexe · intitulé · folio de début), en rouge.
+ * Deux formats : tableau, ou liste « Annexe 11 : Procédure A . . . . F 42 ».
  * Module sans interface, à charger après stamps.js : utilisé par app.js et par tests/sommaire.test.js.
  * Même mise en page que rust/src/sommaire.rs : A4 portrait, cotes en points, origine en haut à gauche. */
 (function (root) {
@@ -29,10 +30,69 @@
   }
 
   /** Mise en page : une entrée par page, { texts: [{ s, x, y (ligne de base), size, bold }], lines: [[x1, y1, x2, y2]] }.
-   *  Tableau trop long : pages suivantes automatiques, avec titre « (suite) », en-tête répété et pagination. */
+   *  Sommaire trop long : pages suivantes automatiques, avec titre « (suite) » et pagination. */
   function layout(fonts, som) {
     const rows = filled(som.rows);
     if (!rows.length) return [];
+    const pages = som.style === 'list' ? listPages(fonts, som, rows) : tablePages(fonts, som, rows);
+    if (pages.length > 1) pages.forEach((p, i) => {
+      const t = (i + 1) + '/' + pages.length;
+      p.texts.push({ s: t, x: (PAGE.w - St().width(fonts.reg, t, 9)) / 2, y: PAGE.h - PAGE.margin, size: 9, bold: false });
+    });
+    return pages;
+  }
+
+  /** Ajoute une page avec son titre ; renvoie la hauteur où commence la suite. */
+  function startPage(fonts, som, pages) {
+    const pg = { texts: [], lines: [] }, inner = PAGE.w - 2 * PAGE.margin, ts = som.size * 1.6, title = String(som.title || '').trim();
+    pages.push(pg);
+    if (!title) return PAGE.margin;
+    let y = PAGE.margin;
+    for (const l of wrap(fonts.bold, title + (pages.length > 1 ? ' (suite)' : ''), ts, inner).slice(0, 3)) {
+      pg.texts.push({ s: l, x: PAGE.margin + (inner - St().width(fonts.bold, l, ts)) / 2, y: y + ts, size: ts, bold: true }); y += ts * 1.3;
+    }
+    return y + som.size * 1.5;
+  }
+
+  /** Textes du format liste ; « Annexe » et « F » ne sont pas répétés s'ils sont déjà écrits. */
+  function listTexts(r) {
+    const [num, title, folio] = [r.num, r.title, r.folio].map(v => String(v == null ? '' : v).trim());
+    return { head: !num ? '' : (/^annexe/i.test(num) ? num : 'Annexe ' + num) + (title ? ' : ' : ''), title, folio: !folio || /^f/i.test(folio) ? folio : 'F ' + folio };
+  }
+
+  /** Format liste : « Annexe 11 : Procédure A . . . . F 42 », folios alignés à droite de la page. */
+  function listPages(fonts, som, rows) {
+    const s = som.size, lh = s * 1.3, gap = s * 0.9, M = PAGE.margin, bottom = PAGE.h - M - PAGE.footer, inner = PAGE.w - 2 * M;
+    const W = t => St().width(fonts.reg, t, s), items = rows.map(listTexts), DOT = '. ', dw = W(DOT);
+    const wF = Math.min(inner / 3, Math.max(...items.map(r => W(r.folio))) + 0.5), xF = M + inner - wF, dotsEnd = xF - s * 0.6;
+    const max = dotsEnd - M - 4 * dw, pages = [];
+    let y = startPage(fonts, som, pages), fresh = true;
+    for (const r of items) {
+      // lignes de l'annexe : la suite d'un long intitulé est alignée sous son début
+      const wH = W(r.head), hang = wH <= inner / 3;
+      const left = hang ? wrap(fonts.reg, r.title, s, max - wH).map((t, k) => (k ? [[t, M + wH]] : [[r.head + t, M]])) : wrap(fonts.reg, r.head + r.title, s, max).map(t => [[t, M]]);
+      if (!left.length) left.push(r.head ? [[r.head, M]] : []);
+      wrap(fonts.reg, r.folio, s, wF).forEach((t, k) => {
+        const at = left.length - 1 + (k ? 1 : 0), line = k ? (left.push([]), left[at]) : left[at];
+        if (!k) {
+          const end = line.length ? line[0][1] + W(line[0][0]) : M, n = Math.floor((dotsEnd - end - s * 0.4) / dw);
+          if (n > 0) line.push([DOT.repeat(n).trimEnd(), dotsEnd - n * dw]); // même bord droit : points alignés d'une ligne à l'autre
+        }
+        line.push([t, xF]);
+      });
+      if (y + left.length * lh > bottom && !fresh) { y = startPage(fonts, som, pages); fresh = true; }
+      for (const line of left) {
+        if (y + lh > bottom) y = startPage(fonts, som, pages);
+        for (const [t, x] of line) pages[pages.length - 1].texts.push({ s: t, x, y: y + s, size: s, bold: false });
+        y += lh;
+      }
+      y += gap; fresh = false;
+    }
+    return pages;
+  }
+
+  /** Format tableau, en-tête répété sur chaque page. */
+  function tablePages(fonts, som, rows) {
     const s = som.size, pad = s * 0.5, lh = s * 1.3, M = PAGE.margin, bottom = PAGE.h - M - PAGE.footer;
     const inner = PAGE.w - 2 * M, W = (t, bold, size) => St().width(bold ? fonts.bold : fonts.reg, t, size);
     const colW = (i, key, cap) => Math.min(cap, Math.max(W(HEAD[i], true, s), ...rows.map(r => W(String(r[key] || '').trim(), false, s))) + 2 * pad + 1);
@@ -41,15 +101,7 @@
     const pages = [];
     let pg, y, top;
     const newPage = () => {
-      pg = { texts: [], lines: [] }; pages.push(pg); y = M;
-      const ts = s * 1.6, title = String(som.title || '').trim();
-      if (title) {
-        for (const l of wrap(fonts.bold, title + (pages.length > 1 ? ' (suite)' : ''), ts, inner).slice(0, 3)) {
-          pg.texts.push({ s: l, x: M + (inner - W(l, true, ts)) / 2, y: y + ts, size: ts, bold: true }); y += ts * 1.3;
-        }
-        y += s * 1.5;
-      }
-      top = y; pg.lines.push([M, y, M + inner, y]);
+      top = y = startPage(fonts, som, pages); pg = pages[pages.length - 1]; pg.lines.push([M, y, M + inner, y]);
       row(HEAD.map(h => [h]), true);
     };
     const closePage = () => { for (const x of X) pg.lines.push([x, top, x, y]); };
@@ -75,10 +127,6 @@
       }
     }
     closePage();
-    if (pages.length > 1) pages.forEach((p, i) => {
-      const t = (i + 1) + '/' + pages.length;
-      p.texts.push({ s: t, x: (PAGE.w - W(t, false, 9)) / 2, y: PAGE.h - M, size: 9, bold: false });
-    });
     return pages;
   }
 

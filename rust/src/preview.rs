@@ -227,7 +227,7 @@ impl App {
             if ui.selectable_label(self.zoom == Zoom::FitWidth, "Largeur").clicked() {
                 self.zoom = Zoom::FitWidth;
             }
-            if self.step == Step::Sommaire && self.som_apply {
+            if self.bytes.is_some() && self.step == Step::Sommaire && self.som_apply {
                 let label = if self.som_view { "Voir le document" } else { "Voir le sommaire" };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button(label).clicked() {

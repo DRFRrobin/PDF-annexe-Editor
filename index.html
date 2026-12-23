@@ -42,6 +42,7 @@
         <input type="file" id="file" accept="application/pdf">
         <span id="dropText">Choisir un PDF<br><small>ou le glisser ici · Ctrl+O</small></span>
       </label>
+      <div class="btnrow"><button type="button" id="btnSomOnly">📋 Créer un sommaire seul, sans PDF</button></div>
       <p class="hint">Tout reste dans votre navigateur : le PDF n'est envoyé nulle part.</p>
     </div>
 
@@ -157,6 +158,7 @@
         <label><input type="radio" name="soApply" value="0"> Ignorer cette étape</label>
       </div>
       <fieldset id="soFields">
+        <label>Format<select id="soStyle"><option value="table">Tableau (Annexe | Intitulé | Folio)</option><option value="list">Liste (Annexe 11 : Procédure A ....... F 42)</option></select></label>
         <label>Titre<input id="soTitle" autocomplete="off"></label>
         <h3>Annexes</h3>
         <div class="sorows" id="soRows"></div>
@@ -165,12 +167,12 @@
           <button type="button" class="sm" id="soFill" title="Reprend les numéros d'annexe de l'étape Annexio ; les intitulés déjà écrits sont gardés">Remplir n° et folios</button>
           <button type="button" class="sm" id="soClear">Vider</button>
         </div>
-        <p class="hint">« Remplir » reprend les annexes de l'étape Annexio, avec le folio ReeMaker de leur première page (ou son numéro de page sans foliotage). Entrée : ligne suivante.</p>
-        <h3>Emplacement dans le PDF</h3>
+        <p class="hint" id="soFillHint">« Remplir » reprend les annexes de l'étape Annexio, avec le folio ReeMaker de leur première page (ou son numéro de page sans foliotage). Entrée : ligne suivante.</p>
+        <div id="soPlace"><h3>Emplacement dans le PDF</h3>
         <div class="row nowrap">
           <select id="soPos" aria-label="Emplacement du sommaire"><option value="start">Au début</option><option value="after">Après la page</option><option value="end">À la fin</option></select>
           <input id="soAfter" type="number" min="1" value="1" class="num" aria-label="Après la page">
-        </div>
+        </div></div>
         <label class="inline">Taille du texte<input id="soSize" type="number" min="7" max="20" step="0.5" value="11" class="num"> pt</label>
         <p class="hint" id="soInfo"></p>
       </fieldset>
