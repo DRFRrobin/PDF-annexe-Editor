@@ -1,6 +1,7 @@
-//! Barre à chevrons, bande fichier, panneaux des 4 étapes et fenêtre des paramètres.
+//! Barre à chevrons, bande fichier, panneaux des 5 étapes et fenêtre des paramètres.
 
 use super::*;
+use annexio::sommaire;
 use workflow::{Step, STEP_NAMES};
 
 const CHEV_W: f32 = 172.0;
@@ -17,6 +18,7 @@ impl App {
             ui.heading("Annexio");
             ui.add_space(10.0);
             ui.spacing_mut().item_spacing.x = 3.0;
+            let chev_w = ((ui.available_width() - 90.0) / Step::ALL.len() as f32 - 3.0).clamp(96.0, CHEV_W); // place pour ⚙ et la version
             for (i, step) in Step::ALL.into_iter().enumerate() {
                 let (state, summary) = self.chev_state(i);
                 let on = step == self.step;
@@ -32,7 +34,7 @@ impl App {
                 } else {
                     (Color32::from_rgb(228, 231, 238), Color32::from_rgb(57, 67, 90))
                 };
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(CHEV_W, CHEV_H), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(chev_w, CHEV_H), Sense::click());
                 let alpha = if enabled { 1.0 } else { 0.45 };
                 let pts = vec![
                     rect.left_top(),
@@ -56,8 +58,9 @@ impl App {
                 } else {
                     ui.painter().text(Pos2::new(tx, rect.center().y - 7.0), egui::Align2::LEFT_CENTER, STEP_NAMES[i], FontId::proportional(14.0), fg.gamma_multiply(alpha));
                     let mut sm = summary.clone();
-                    if sm.chars().count() > 22 {
-                        sm = sm.chars().take(21).collect::<String>() + "…";
+                    let max = ((chev_w - 40.0 - TIP) / 5.4) as usize;
+                    if sm.chars().count() > max {
+                        sm = sm.chars().take(max - 1).collect::<String>() + "…";
                     }
                     ui.painter().text(Pos2::new(tx, rect.center().y + 8.0), egui::Align2::LEFT_CENTER, sm, FontId::proportional(10.5), fg.gamma_multiply(0.85 * alpha));
                 }
@@ -86,11 +89,13 @@ impl App {
                 ui.label(RichText::new(format!("📄 {}", self.name)).strong());
                 ui.label(format!("· {} page(s)", self.n_pages));
                 let nav = self.run.is_none();
-                if ui.add_enabled(nav && self.cur > 0, egui::Button::new("‹")).on_hover_text("Page précédente (Page préc.)").clicked() {
+                let som = self.som_shown();
+                let (at, count) = if som { (self.som_cur, self.som_cache.as_ref().map_or(0, |c| c.count)) } else { (self.cur, self.n_pages) };
+                if ui.add_enabled(nav && at > 0, egui::Button::new("‹")).on_hover_text("Page précédente (Page préc.)").clicked() {
                     self.step_page(-1);
                 }
-                ui.label(format!("Page {}/{}", self.cur + 1, self.n_pages));
-                if ui.add_enabled(nav && self.cur + 1 < self.n_pages, egui::Button::new("›")).on_hover_text("Page suivante (Page suiv.)").clicked() {
+                ui.label(if som { self.som_label() } else { format!("Page {}/{}", at + 1, count) });
+                if ui.add_enabled(nav && at + 1 < count, egui::Button::new("›")).on_hover_text("Page suivante (Page suiv.)").clicked() {
                     self.step_page(1);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -114,6 +119,7 @@ impl App {
             Step::File => self.file_step(ui),
             Step::Rm => self.rm_step(ui),
             Step::Annexe => self.annexe_step(ui),
+            Step::Sommaire => self.som_step(ui),
             Step::Export => self.export_step(ui),
         });
     }
@@ -424,6 +430,117 @@ impl App {
         });
     }
 
+    fn som_step(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.heading("Sommaire");
+            ui.label(RichText::new("liste des annexes, en rouge").small().weak());
+        });
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.som_apply, true, "Ajouter un sommaire");
+            ui.radio_value(&mut self.som_apply, false, "Ignorer cette étape");
+        });
+        ui.add_enabled_ui(self.som_apply, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Titre");
+                ui.add(egui::TextEdit::singleline(&mut self.som.title).desired_width(f32::INFINITY));
+            });
+            ui.separator();
+            ui.label(RichText::new("Annexes").strong());
+            const NUM_W: f32 = 38.0;
+            const FOLIO_W: f32 = 44.0;
+            const BTN_W: f32 = 20.0;
+            let gap = 4.0;
+            let title_w = (ui.available_width() - NUM_W - FOLIO_W - 2.0 * BTN_W - 4.0 * gap - 4.0).max(60.0);
+            let (mut up, mut del, mut enter) = (None, None, None);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.spacing_mut().button_padding.x = 2.0;
+                ui.horizontal(|ui| {
+                    for (t, w) in [("N°", NUM_W), ("Intitulé", title_w), ("Folio", FOLIO_W)] {
+                        ui.allocate_ui_with_layout(Vec2::new(w, 16.0), Layout::left_to_right(Align::Center), |ui| {
+                            ui.set_min_width(w);
+                            ui.small(t);
+                        });
+                    }
+                });
+                for (i, r) in self.som.rows.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        for (k, (v, w)) in [(&mut r.num, NUM_W), (&mut r.title, title_w), (&mut r.folio, FOLIO_W)].into_iter().enumerate() {
+                            let resp = ui.add_sized([w, 22.0], egui::TextEdit::singleline(v).align(egui::Align2::LEFT_CENTER).id(egui::Id::unique(("som", i, k))));
+                            if k == 1 && self.som_focus == Some(i) {
+                                resp.request_focus();
+                                resp.scroll_to_me(None);
+                                self.som_focus = None;
+                            }
+                            if resp.lost_focus() && ui.input(|x| x.key_pressed(Key::Enter)) {
+                                enter = Some(i);
+                            }
+                        }
+                        if ui.add_enabled(i > 0, egui::Button::new("⬆").min_size(Vec2::new(BTN_W, 22.0))).on_hover_text("Monter").clicked() {
+                            up = Some(i);
+                        }
+                        if ui.add(egui::Button::new("✕").min_size(Vec2::new(BTN_W, 22.0))).on_hover_text("Supprimer").clicked() {
+                            del = Some(i);
+                        }
+                    });
+                }
+            });
+            if let Some(i) = up {
+                self.som.rows.swap(i, i - 1);
+            }
+            if let Some(i) = del {
+                self.som.rows.remove(i);
+            }
+            let mut add = self.som.rows.is_empty();
+            if let Some(i) = enter {
+                // Entrée : ligne suivante, créée si besoin
+                add |= i + 1 >= self.som.rows.len();
+                self.som_focus = Some(i + 1);
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("+ Ajouter une annexe").clicked() {
+                    add = true;
+                    self.som_focus = Some(self.som.rows.len());
+                }
+                if ui.button("Remplir n° et folios").on_hover_text("Reprend les numéros d'annexe de l'étape Annexio ; les intitulés déjà écrits sont gardés").clicked() {
+                    self.fill_som();
+                }
+                if ui.button("Vider").clicked() {
+                    self.som.rows.clear();
+                    add = true;
+                }
+            });
+            if add {
+                let r = sommaire::next_row(&self.som.rows);
+                self.som.rows.push(r);
+            }
+            ui.small("« Remplir » reprend les annexes de l'étape Annexio, avec le folio ReeMaker de leur première page (ou son numéro de page sans foliotage). Entrée : ligne suivante.");
+            ui.separator();
+            ui.label(RichText::new("Emplacement dans le PDF").strong());
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut self.som.pos, Pos::Start, "Au début");
+                ui.radio_value(&mut self.som.pos, Pos::End, "À la fin");
+            });
+            ui.horizontal(|ui| {
+                let after = matches!(self.som.pos, Pos::After(_));
+                if ui.radio(after, "Après la page").clicked() {
+                    self.som.pos = Pos::After(self.som_after);
+                }
+                if ui.add_enabled(after, egui::DragValue::new(&mut self.som_after).range(1..=self.n_pages.max(1))).changed() {
+                    self.som.pos = Pos::After(self.som_after);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Taille du texte");
+                ui.add(egui::DragValue::new(&mut self.som.size).range(7.0..=20.0).speed(0.1).fixed_decimals(1).suffix(" pt"));
+            });
+            if self.som_rows() > 0 {
+                ui.small("Pages A4 ajoutées à l'export. Les folios et tampons des autres pages ne changent pas.");
+            }
+        });
+    }
+
     fn export_step(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.heading("Export");
@@ -447,6 +564,11 @@ impl App {
             line(ui, "⇥", Color32::GRAY, "Annexio : étape non ouverte (aucun tampon ajouté)".into());
         } else {
             line(ui, "✓", GREEN, format!("Annexio : « {} » sur {} page(s)", render_text(&self.opts, 1, self.n_pages.max(1) as u32), self.an_selected().len()));
+        }
+        match self.som_rows() {
+            _ if !self.som_apply => line(ui, "⇥", Color32::GRAY, "Sommaire : ignoré".into()),
+            0 => line(ui, "⇥", Color32::GRAY, "Sommaire : aucune annexe écrite (pas de page ajoutée)".into()),
+            n => line(ui, "✓", GREEN, format!("Sommaire : {n} annexe(s) sur {} page(s), {}", sommaire::layout(&self.som).len(), self.som_place())),
         }
         ui.separator();
         if !self.out_manual {
@@ -526,7 +648,7 @@ impl App {
                 ui.separator();
                 egui::CollapsingHeader::new("Raccourcis clavier").show(ui, |ui| {
                     for (k, d) in [
-                        ("Alt+1 … Alt+4", "Fichier · ReeMaker · Annexio · Export"),
+                        ("Alt+1 … Alt+5", "Fichier · ReeMaker · Annexio · Sommaire · Export"),
                         ("Ctrl+O / Ctrl+S / Ctrl+W", "Ouvrir / Exporter / Fermer"),
                         ("Entrée ou clic droit", "Valider la page (foliotage)"),
                         ("Échap", "Annuler le foliotage / quitter un champ"),

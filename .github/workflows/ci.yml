@@ -23,6 +23,8 @@ jobs:
           node-version: 20
       - name: Tests du moteur de tampons (web)
         run: node tests/stamps.test.js
+      - name: Tests des pages de sommaire (web)
+        run: node tests/sommaire.test.js
 
   rust:
     strategy:

@@ -145,3 +145,13 @@ dialog a{color:var(--acc)}
 .thumbs.an-mode .brk{display:block}
 .thumbs .brk[hidden]{display:none!important}
 .thumbs .brk.on{background:var(--red);color:#fff}
+
+/* ── sommaire ── */
+.sorows{display:grid;gap:5px}
+.sorow{display:grid;grid-template-columns:52px minmax(0,1fr) 58px 26px 26px;gap:4px;align-items:center}
+.sorow.head{font-size:11.5px;font-weight:600;color:var(--mut)}
+.sorow .sm{padding:4px 0;text-align:center}
+.panel .sorow input:not([type=checkbox]):not([type=radio]):not([type=file]){margin:0;padding:5px 6px}
+.panel .row.nowrap select{margin-top:0}
+#somCv{display:block}
+@media (min-width:901px){.panel:has(.step[data-step="3"]:not([hidden])){width:min(460px,42vw)}} /* place pour lire les intitulés */

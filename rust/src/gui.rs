@@ -13,7 +13,8 @@ use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 use annexio::reemaker::{Placement, Rm};
-use annexio::{box_size, parse_range, render_text, Options};
+use annexio::sommaire::{self, Pos, Som};
+use annexio::{annex_info, box_size, parse_range, render_text, Options};
 use settings::Settings;
 use workflow::{Run, Step};
 use std::collections::{BTreeMap, HashMap};
@@ -167,11 +168,20 @@ struct Status {
     out: Option<PathBuf>,
 }
 
+/// Aperçu du sommaire : PDF généré, page rendue.
+struct SomCache {
+    som: Som,
+    idx: usize,
+    count: usize,
+    scale: f32,
+    tex: egui::TextureHandle,
+}
+
 struct App {
     ctx: egui::Context,
     step: Step,
-    seen: [bool; 4],
-    visited: [bool; 4],
+    seen: [bool; 5],
+    visited: [bool; 5],
     exported: bool,
     settings_open: bool,
     // document
@@ -210,6 +220,15 @@ struct App {
     total_s: String,
     size_s: String,
     margin: f32,
+    // étape Sommaire
+    som: Som,
+    som_apply: bool,
+    som_after: usize,
+    /// Aperçu : sommaire (vrai) ou page du document.
+    som_view: bool,
+    som_cur: usize,
+    som_cache: Option<SomCache>,
+    som_focus: Option<usize>,
     // export
     name_tpl: String,
     out_name: String,
@@ -268,8 +287,8 @@ impl App {
         let mut app = App {
             ctx,
             step: Step::File,
-            seen: [true, false, false, false],
-            visited: [true, false, false, false],
+            seen: [true, false, false, false, false],
+            visited: [true, false, false, false, false],
             exported: false,
             settings_open: false,
             bytes: None,
@@ -305,6 +324,22 @@ impl App {
             total_s: s.total.clone(),
             size_s: s.size.clone(),
             margin: s.margin,
+            som: Som {
+                title: s.som_title.clone(),
+                size: s.som_size,
+                pos: match s.som_pos.as_str() {
+                    "after" => Pos::After(1),
+                    "end" => Pos::End,
+                    _ => Pos::Start,
+                },
+                ..Som::default()
+            },
+            som_apply: true,
+            som_after: 1,
+            som_view: true,
+            som_cur: 0,
+            som_cache: None,
+            som_focus: None,
             name_tpl: s.name_tpl.clone(),
             out_name: String::new(),
             out_manual: false,
@@ -377,6 +412,14 @@ impl App {
             cart_ver: self.rm.cart_ver,
             keep_pos: self.keep_pos,
             name_tpl: self.name_tpl.clone(),
+            som_title: self.som.title.clone(),
+            som_size: self.som.size,
+            som_pos: match self.som.pos {
+                Pos::Start => "start",
+                Pos::After(_) => "after",
+                Pos::End => "end",
+            }
+            .into(),
             recents: self.recents.clone(),
         }
     }
@@ -519,8 +562,15 @@ impl App {
         self.exported = false;
         self.out_manual = false;
         self.out_name.clear();
-        self.visited = [true, false, false, false];
-        self.seen = [true, false, false, false];
+        self.visited = [true, false, false, false, false];
+        self.seen = [true, false, false, false, false];
+        self.som.rows = vec![sommaire::next_row(&[])];
+        self.som_after = 1;
+        self.som_cur = 0;
+        if matches!(self.som.pos, Pos::After(_)) {
+            self.som.pos = Pos::After(1);
+        }
+        self.som_cache = None;
         self.step = Step::File;
     }
 
@@ -684,7 +734,7 @@ impl App {
             save = i.consume_key(Modifiers::COMMAND, Key::S);
             close = i.consume_key(Modifiers::COMMAND, Key::W);
             esc = i.key_pressed(Key::Escape);
-            for (k, s) in [(Key::Num1, Step::File), (Key::Num2, Step::Rm), (Key::Num3, Step::Annexe), (Key::Num4, Step::Export)] {
+            for (k, s) in [(Key::Num1, Step::File), (Key::Num2, Step::Rm), (Key::Num3, Step::Annexe), (Key::Num4, Step::Sommaire), (Key::Num5, Step::Export)] {
                 if i.consume_key(Modifiers::ALT, k) {
                     step = Some(s);
                 }
@@ -766,7 +816,9 @@ impl App {
         if mv != (0.0, 0.0) {
             self.nudge_live(mv.0, mv.1);
         }
-        if let Some(j) = jump {
+        if let Some(j) = jump.filter(|_| self.som_shown()) {
+            self.som_cur = j; // borné à l'affichage
+        } else if let Some(j) = jump {
             self.goto_page(j.min(self.n_pages.saturating_sub(1)));
         }
         if nav != 0 {
@@ -775,6 +827,10 @@ impl App {
     }
 
     fn step_page(&mut self, step: i32) {
+        if self.som_shown() {
+            self.som_cur = self.som_cur.saturating_add_signed(step.signum() as isize); // borné à l'affichage
+            return;
+        }
         if self.n_pages == 0 || self.run.is_some() {
             return;
         }
@@ -829,7 +885,8 @@ impl App {
                             ("▶ Démarrer le foliotage", self.bytes.is_some())
                         }
                     }
-                    Step::Annexe => ("Suivant : Export ▸", true),
+                    Step::Annexe => ("Suivant : Sommaire ▸", true),
+                    Step::Sommaire => ("Suivant : Export ▸", true),
                     Step::Export => ("📤 Exporter le PDF…", self.can_export()),
                 };
                 let go = egui::Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(RED);
@@ -845,11 +902,14 @@ impl App {
                                 self.start_run();
                             }
                         }
-                        Step::Annexe => self.set_step(Step::Export),
+                        Step::Annexe => self.set_step(Step::Sommaire),
+                        Step::Sommaire => self.set_step(Step::Export),
                         Step::Export => self.export(),
                     }
                 }
-                if self.bytes.is_some() {
+                if self.som_shown() {
+                    ui.label(self.som_label());
+                } else if self.bytes.is_some() {
                     ui.label(format!("Page {}/{}", self.cur + 1, self.n_pages));
                 }
             });

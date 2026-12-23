@@ -1,9 +1,9 @@
 'use strict';
-/* Annexio (version web) — chaîne d'étapes : Fichier → ReeMaker → Annexio → Export.
+/* Annexio (version web) — chaîne d'étapes : Fichier → ReeMaker → Annexio → Sommaire → Export.
  * Les tampons s'empilent sur le même document ; rien n'est écrit avant l'export. Tout reste dans le navigateur. */
-const APP_VERSION = '1.1.27'; // +0.0.1 à chaque mise à jour (voir CHANGELOG.md)
+const APP_VERSION = '1.1.28'; // +0.0.1 à chaque mise à jour (voir CHANGELOG.md)
 const { PDFDocument, StandardFonts } = PDFLib;
-const St = Stamps;
+const St = Stamps, So = Sommaire;
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
 const $ = id => document.getElementById(id);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -15,13 +15,15 @@ const DEF_RM = () => ({ apply: true, site: '', ree: '', indice: '', start: 1, ar
   mode: 'all', from: 1, to: 1, tranches: [0], zoom: 1.2, orient: 'auto' });
 const DEF_AN = () => ({ apply: true, annexe: '1', template: 'Annexe {annexe} Folio {n}/{total}', start: 1, total: '', size: 14,
   pages: '', breaks: [], fx: 0.04, fy: 0.93, margin: 20 });
+const DEF_SOM = () => ({ apply: true, title: 'Sommaire des annexes', size: 11, pos: 'start', after: 1, rows: [So.nextRow([])] });
 const DEF_SET = () => ({ theme: 'system', baseSize: 9, fill: true, keepPos: true, cartVer: '0', nameTpl: '[Folio {folios} de ][REE {ree}][ Tr {tranche}][ Ind {indice}]', saveDialog: true });
 const OLD_NAME_TPL = '[REE {ree}][ Tr {tranche}][ Ind {indice}]'; // ancien modèle par défaut : remplacé automatiquement
 
 const S = {
   name: '', bytes: null, doc: null, n: 0, cur: 0, vis: [],
-  step: 0, visited: [false, false, false, false], seen: [false, false, false, false], exported: false, outName: '', outManual: false,
-  rm: DEF_RM(), an: DEF_AN(), set: DEF_SET(), arrets: ['TEM'],
+  step: 0, visited: Array(5).fill(false), seen: Array(5).fill(false), exported: false, outName: '', outManual: false,
+  rm: DEF_RM(), an: DEF_AN(), som: DEF_SOM(), set: DEF_SET(), arrets: ['TEM'],
+  somView: true, somCur: 0, // aperçu : sommaire ou document, page de sommaire affichée
   place: {}, skipped: {}, rmDone: false, last: null, run: null, orientCache: {},
   zoom: { mode: 'fit', k: BASE_K }, fonts: null, wheel: 0, thumbToken: 0,
 };
@@ -30,14 +32,14 @@ const S = {
 function persist() {
   clearTimeout(persist.t);
   persist.t = setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify({ rm: S.rm, an: S.an, set: S.set, arrets: S.arrets })); } catch (_) { /* navigation privée */ }
+    try { localStorage.setItem(KEY, JSON.stringify({ rm: S.rm, an: S.an, som: { ...S.som, rows: undefined, after: undefined }, set: S.set, arrets: S.arrets })); } catch (_) { /* navigation privée */ }
   }, 300);
 }
 function restore() {
   try {
     const o = JSON.parse(localStorage.getItem(KEY) || 'null');
     if (!o) return;
-    Object.assign(S.rm, o.rm || {}); Object.assign(S.an, o.an || {}); Object.assign(S.set, o.set || {});
+    Object.assign(S.rm, o.rm || {}); Object.assign(S.an, o.an || {}); Object.assign(S.som, o.som || {}); Object.assign(S.set, o.set || {});
     if (S.set.nameTpl === OLD_NAME_TPL) S.set.nameTpl = DEF_SET().nameTpl; // reprise du nouveau modèle (folios en tête)
     if (Array.isArray(o.arrets) && o.arrets.length) S.arrets = o.arrets;
     S.rm.mode = S.rm.mode === 'range' ? 'range' : 'all';
@@ -67,6 +69,9 @@ function folioOf(i) {
 }
 const rmView = () => ({ ...S.rm, baseSize: S.set.baseSize, cartVer: S.set.cartVer });
 const anActive = () => S.an.apply && S.seen[2];
+const somView = () => ({ ...S.som, size: clampNum(S.som.size, 7, 20, 11) });
+const somPages = () => (S.som.apply && S.fonts ? So.layout(S.fonts, somView()) : []);
+const somShown = () => !!S.doc && S.step === 3 && S.somView && S.som.apply; // le sommaire remplace la page dans l'aperçu
 function autoName() {
   const idx = Object.keys(S.place).map(Number).sort((x, y) => x - y);
   return St.exportName(S.set.nameTpl, S.rm, baseName() || 'document', idx.length ? [folioOf(idx[0]), folioOf(idx[idx.length - 1])] : null);
@@ -95,13 +100,14 @@ async function openFile(file) {
 }
 function resetDocument() {
   S.bytes = null; S.doc = null; S.n = 0; S.vis = []; S.place = {}; S.skipped = {}; S.rmDone = false; S.last = null; S.run = null;
-  S.orientCache = {}; S.exported = false; S.visited = [false, false, false, false]; S.seen = [false, false, false, false]; S.thumbToken++;
+  S.orientCache = {}; S.exported = false; S.visited = Array(5).fill(false); S.seen = Array(5).fill(false); S.thumbToken++;
+  S.som.rows = [So.nextRow([])]; S.som.after = 1; S.somView = true; S.somCur = 0;
 }
 function closeFile() {
   resetDocument(); S.name = ''; S.step = 0;
-  $('wrap').hidden = true; $('empty').hidden = false; $('thumbs').innerHTML = '';
+  $('wrap').hidden = $('somWrap').hidden = true; $('empty').hidden = false; $('thumbs').innerHTML = '';
   $('file').value = '';
-  say(''); updateUI(); showStepPanel();
+  buildSomRows(); say(''); updateUI(); showStepPanel();
 }
 
 // ───────────────────────── aperçu ─────────────────────────
@@ -114,8 +120,11 @@ function currentK(w, h) {
 }
 async function renderPage() {
   if (!S.doc) return;
-  const my = ++renderToken;
+  const my = ++renderToken, som = somShown();
+  $('wrap').hidden = som; $('somWrap').hidden = !som;
+  if (som) return renderSom();
   const page = await S.doc.getPage(S.cur + 1);
+  if (my !== renderToken) return; // un rendu plus récent a pris la main
   const vp1 = page.getViewport({ scale: 1 });
   S.vis[S.cur] = { w: vp1.width, h: vp1.height };
   const k = S.zoom.k = currentK(vp1.width, vp1.height), dpr = window.devicePixelRatio || 1;
@@ -129,6 +138,30 @@ async function renderPage() {
   renderTask = page.render({ canvasContext: cv.getContext('2d'), viewport: vp });
   try { await renderTask.promise; } catch (e) { if (e && e.name !== 'RenderingCancelledException') throw e; }
   if (my === renderToken) refreshThumbs();
+}
+
+/** Aperçu du sommaire : même mise en page que le PDF exporté. */
+function renderSom() {
+  const pages = somPages(), { w, h } = So.PAGE, cv = $('somCv');
+  S.somCur = St.clamp(S.somCur, 0, Math.max(0, pages.length - 1));
+  const k = S.zoom.k = currentK(w, h), dpr = window.devicePixelRatio || 1, c = cv.getContext('2d');
+  cv.width = Math.round(w * k * dpr); cv.height = Math.round(h * k * dpr);
+  for (const el of [cv, $('somWrap')]) { el.style.width = w * k + 'px'; el.style.height = h * k + 'px'; }
+  $('zVal').textContent = Math.round(k / BASE_K * 100) + ' %';
+  c.scale(k * dpr, k * dpr);
+  c.fillStyle = '#fff'; c.fillRect(0, 0, w, h);
+  const page = pages[S.somCur];
+  if (!page) {
+    c.fillStyle = '#777'; c.font = '14px system-ui, sans-serif'; c.textAlign = 'center';
+    c.fillText('Écrivez au moins une annexe pour créer le sommaire.', w / 2, h / 3); return;
+  }
+  c.fillStyle = c.strokeStyle = '#d90000'; c.lineWidth = 0.8;
+  c.beginPath(); for (const [x1, y1, x2, y2] of page.lines) { c.moveTo(x1, y1); c.lineTo(x2, y2); } c.stroke();
+  for (const t of page.texts) {
+    const font = t.bold ? S.fonts.bold : S.fonts.reg, s = St.safe(font, t.s);
+    c.font = (t.bold ? 'bold ' : '') + t.size + 'px Helvetica, Arial, "Liberation Sans", sans-serif';
+    c.fillText(s, t.x, t.y, St.width(font, s, t.size) + 0.5);
+  }
 }
 
 function setZoom(mode, k) {
@@ -226,7 +259,7 @@ async function buildThumbs() {
     const b = mk('button'); b.type = 'button'; b.title = 'Page ' + (i + 1); b.setAttribute('aria-label', 'Page ' + (i + 1));
     const c = document.createElement('canvas'); c.width = 70; c.height = 99; c.style.height = '99px';
     const brk = mk('span', '', '☐ Annexe +1'); brk.className = 'brk'; brk.setAttribute('role', 'checkbox'); brk.title = 'Nouvelle annexe à partir de cette page (annexe +1, folio qui repart à 1)'; brk.hidden = i === 0; brk.onclick = ev => { ev.stopPropagation(); toggleBreak(i + 1); };
-    b.append(c, mk('span', '', String(i + 1)), mk('i'), brk); b.onclick = () => gotoPage(i); box.append(b); btns.push(b);
+    b.append(c, mk('span', '', String(i + 1)), mk('i'), brk); b.onclick = () => { if (somShown()) showSom(false); gotoPage(i); }; box.append(b); btns.push(b);
   }
   refreshThumbs();
   for (let i = 0; i < count; i++) {
@@ -275,6 +308,52 @@ function gotoPage(i) {
   }
   if (i === S.cur) return;
   S.cur = i; renderPage(); updateUI();
+}
+
+/** Page suivante / précédente de ce qui est affiché : sommaire ou document. */
+function turnPage(d) {
+  if (!somShown()) return gotoPage(S.cur + d);
+  S.somCur += d; renderSom(); updateUI();
+}
+
+// ───────────────────────── étape Sommaire ─────────────────────────
+function showSom(on) { S.somView = on; renderPage(); updateUI(); }
+function somChanged() { if (somShown()) renderSom(); persist(); updateUI(); }
+function buildSomRows(focus) {
+  const box = $('soRows'), rows = S.som.rows; box.replaceChildren();
+  const head = mk('div'); head.className = 'sorow head'; head.append(mk('span', '', 'N°'), mk('span', '', 'Intitulé'), mk('span', '', 'Folio')); box.append(head);
+  rows.forEach((r, i) => {
+    const el = mk('div'); el.className = 'sorow';
+    for (const [key, label] of [['num', 'Numéro de l\'annexe'], ['title', 'Intitulé de l\'annexe'], ['folio', 'Folio de début']]) {
+      const inp = document.createElement('input'); inp.value = r[key]; inp.autocomplete = 'off'; inp.dataset.key = key; inp.setAttribute('aria-label', label + ', ligne ' + (i + 1));
+      inp.oninput = () => { r[key] = inp.value; somChanged(); };
+      inp.onkeydown = e => { if (e.key !== 'Enter' || e.isComposing) return; e.preventDefault(); if (i + 1 < rows.length) focusSomRow(i + 1); else addSomRow(); };
+      el.append(inp);
+    }
+    const btn = (text, title, fn) => { const b = mk('button', '', text); b.type = 'button'; b.className = 'sm'; b.title = title; b.setAttribute('aria-label', title + ', ligne ' + (i + 1)); b.onclick = () => { fn(); buildSomRows(); somChanged(); }; el.append(b); return b; };
+    btn('↑', 'Monter', () => rows.splice(i - 1, 0, rows.splice(i, 1)[0])).disabled = i === 0;
+    btn('✕', 'Supprimer', () => { rows.splice(i, 1); if (!rows.length) rows.push(So.nextRow([])); });
+    box.append(el);
+  });
+  if (focus != null) focusSomRow(focus);
+}
+function focusSomRow(i) { const el = $$('#soRows .sorow:not(.head)')[i]; if (el) el.querySelector('[data-key=title]').focus(); }
+function addSomRow() { S.som.rows.push(So.nextRow(S.som.rows)); buildSomRows(S.som.rows.length - 1); somChanged(); }
+/** Annexes de l'étape Annexio : numéro et folio de leur première page (folio ReeMaker, sinon numéro de page). */
+function foundAnnexes() {
+  const set = anSet(), out = new Map(), placed = S.rm.apply && Object.keys(S.place).length > 0;
+  for (let p = 1; p <= S.n; p++) {
+    if (!set.has(p)) continue;
+    const a = St.annexInfo(S.an, p, S.n);
+    if (!out.has(a.seg)) out.set(a.seg, { num: String(a.annexe).trim(), folio: !placed ? String(p) : S.place[p - 1] ? String(folioOf(p - 1)) : '' });
+  }
+  return [...out.values()];
+}
+function fillSom() {
+  const found = foundAnnexes();
+  if (!found.length) return say('Aucune annexe trouvée : vérifiez les pages de l\'étape Annexio.', true);
+  S.som.rows = So.merge(S.som.rows, found);
+  buildSomRows(); somChanged(); say(found.length + ' annexe(s) reprise(s) de l\'étape Annexio : complétez les intitulés.');
 }
 
 // ───────────────────────── étape ReeMaker : foliotage page par page ─────────────────────────
@@ -341,14 +420,16 @@ function nudge(dx, dy) {
 }
 
 // ───────────────────────── étapes et interface ─────────────────────────
-const STEP_NAMES = ['Fichier', 'ReeMaker', 'Annexio', 'Export'];
+const STEP_NAMES = ['Fichier', 'ReeMaker', 'Annexio', 'Sommaire', 'Export'];
 async function setStep(i) {
   if (i > 0 && !S.doc) return say('Ouvrez d\'abord un PDF.', true);
   if (S.run && i !== 1 && !confirm('Le foliotage en cours sera annulé. Continuer ?')) return;
   if (S.run && i !== 1) await cancelRun();
   for (let j = 0; j < i; j++) S.visited[j] = true;
+  const was = somShown();
+  if (i === 3 && S.step !== 3) S.somView = true;
   S.step = i; S.visited[i] = true; S.seen[i] = true;
-  showStepPanel(); renderOverlays(); updateUI();
+  showStepPanel(); if (was !== somShown()) renderPage(); else renderOverlays(); updateUI();
 }
 function showStepPanel() { $$('.step').forEach(p => { p.hidden = +p.dataset.step !== S.step; }); }
 
@@ -362,6 +443,11 @@ function chevState(i) {
   if (i === 2) {
     if (!S.an.apply) return S.visited[2] && S.step !== 2 ? ['skip', 'ignoré'] : ['', ''];
     return S.visited[2] && S.step !== 2 ? ['done', 'Annexe ' + S.an.annexe] : ['', ''];
+  }
+  if (i === 3) {
+    const n = So.filled(S.som.rows).length;
+    if (!S.visited[3] || S.step === 3) return ['', ''];
+    return !S.som.apply ? ['skip', 'ignoré'] : n ? ['done', n + ' annexe(s)'] : ['skip', 'vide'];
   }
   return S.exported ? ['done', 'exporté'] : ['', ''];
 }
@@ -377,8 +463,9 @@ function updateUI() {
   });
   // bande fichier
   $('fileInfo').textContent = S.doc ? '📄 ' + S.name + ' · ' + S.n + ' page(s)' : 'Aucun PDF — glissez-le dans la fenêtre ou cliquez sur « Choisir un PDF ».';
-  $('pageInd').textContent = S.doc ? 'Page ' + (S.cur + 1) + '/' + S.n : '';
-  $('btnPrev').disabled = !S.doc || S.cur === 0 || !!S.run; $('btnNext').disabled = !S.doc || S.cur >= S.n - 1 || !!S.run; $('btnClose').hidden = !S.doc;
+  const som = somShown(), nSom = S.step === 3 ? somPages().length : 0, at = som ? S.somCur : S.cur, count = som ? nSom : S.n;
+  $('pageInd').textContent = !S.doc ? '' : !som ? 'Page ' + (at + 1) + '/' + count : count ? 'Sommaire ' + (at + 1) + '/' + count : 'Sommaire vide';
+  $('btnPrev').disabled = !S.doc || at === 0 || !!S.run; $('btnNext').disabled = !S.doc || at >= count - 1 || !!S.run; $('btnClose').hidden = !S.doc;
   $('dropText').innerHTML = S.doc ? '📄 ' + escapeHtml(S.name) + '<br><small>' + S.n + ' page(s) · cliquer pour changer</small>' : 'Choisir un PDF<br><small>ou le glisser ici · Ctrl+O</small>';
   // étape ReeMaker : formulaire / suivi
   $('rmForm').hidden = !!S.run; $('rmRun').hidden = !S.run;
@@ -389,7 +476,10 @@ function updateUI() {
     : S.rmDone ? '✔ ' + Object.keys(S.place).length + ' page(s) posées · folios ' + folioRange() + '.' : (S.doc ? 'Les pages concernées : ' + rmPagesLabel() + '.' : '');
   if (S.run) renderRunPanel();
   $('anFields').disabled = !S.an.apply;
-  if (S.step === 3) renderRecap();
+  $('soFields').disabled = !S.som.apply; $('soAfter').hidden = S.som.pos !== 'after'; $('soAfter').max = S.n || 1;
+  $('soInfo').textContent = !S.doc || !nSom ? '' : nSom + ' page(s) A4 de sommaire, ajoutée(s) à l\'export. Les folios et tampons des autres pages ne changent pas.';
+  $('somToggle').hidden = !S.doc || S.step !== 3 || !S.som.apply; $('somToggle').textContent = som ? 'Voir le document' : 'Voir le sommaire';
+  if (S.step === 4) renderRecap();
   // bouton principal
   const p = $('primary'); p.disabled = false; p.hidden = false;
   if (S.step === 0) { p.textContent = 'Suivant : ReeMaker ▸'; p.disabled = !S.doc; }
@@ -397,7 +487,8 @@ function updateUI() {
     if (S.run) p.textContent = '✔ Valider et page suivante';
     else if (!S.rm.apply || S.rmDone) p.textContent = 'Suivant : Annexio ▸';
     else p.textContent = '▶ Démarrer le foliotage';
-  } else if (S.step === 2) p.textContent = 'Suivant : Export ▸';
+  } else if (S.step === 2) p.textContent = 'Suivant : Sommaire ▸';
+  else if (S.step === 3) p.textContent = 'Suivant : Export ▸';
   else { p.textContent = '📤 Exporter le PDF…'; p.disabled = !canExport(); }
   refreshThumbs();
 }
@@ -418,7 +509,8 @@ function renderRunPanel() {
   const cur = box.querySelector('.cur'); if (cur) cur.scrollIntoView({ block: 'nearest' });
 }
 
-function canExport() { return !!S.doc && ((S.rm.apply && Object.keys(S.place).length > 0) || (anActive() && anSet().size > 0)); }
+function canExport() { return !!S.doc && ((S.rm.apply && Object.keys(S.place).length > 0) || (anActive() && anSet().size > 0) || somPages().length > 0); }
+function somPlace() { const at = So.insertIndex(S.som, S.n); return at === 0 ? 'au début' : at === S.n ? 'à la fin' : 'après la page ' + at; }
 function renderRecap() {
   const ul = $('recap'); ul.replaceChildren();
   const li = (ok, text) => { const e = mk('li', '', (ok === true ? '✓ ' : ok === 'warn' ? '⚠ ' : '⇥ ') + text); if (ok === 'warn') e.className = 'w'; ul.append(e); };
@@ -430,6 +522,10 @@ function renderRecap() {
   if (!S.an.apply) li(false, 'Annexio : ignoré');
   else if (!S.seen[2]) li(false, 'Annexio : étape non ouverte (aucun tampon ajouté)');
   else { let n = 0; try { n = anSet().size; } catch (_) { /* plage invalide */ } li(n > 0 ? true : 'warn', 'Annexio : tampon « ' + (St.annexText(S.an, 1, S.n)) + ' » sur ' + n + ' page(s)' + (S.an.breaks.length ? ' · ' + (S.an.breaks.length + 1) + ' annexes' : '')); }
+  const nSom = somPages().length;
+  if (!S.som.apply) li(false, 'Sommaire : ignoré');
+  else if (!nSom) li(false, 'Sommaire : aucune annexe écrite (pas de page ajoutée)');
+  else li(true, 'Sommaire : ' + So.filled(S.som.rows).length + ' annexe(s) sur ' + nSom + ' page(s), ' + somPlace());
   if (!S.outManual) S.outName = autoName();
   if (document.activeElement !== $('outName')) $('outName').value = S.outName;
   $('outAuto').hidden = !S.outManual;
@@ -438,7 +534,7 @@ function renderRecap() {
 
 // ───────────────────────── export ─────────────────────────
 async function exportPdf() {
-  if (!canExport()) return say('Rien à exporter : appliquez au moins un tampon.', true);
+  if (!canExport()) return say('Rien à exporter : appliquez au moins un tampon ou écrivez un sommaire.', true);
   const btn = $('exportBtn'); $('exportMsg').textContent = '';
   let name = (S.outName || autoName()).replace(/[\\/:*?"<>|]/g, '-');
   if (!/\.pdf$/i.test(name)) name += '.pdf';
@@ -457,6 +553,7 @@ async function exportPdf() {
       if (S.rm.apply && S.place[i]) { St.drawCartouche(page, reg, St.cartLayout(reg, rmView(), folioOf(i)), S.place[i], { fill: S.set.fill }); nc++; }
       if (anActive() && set.has(i + 1)) { St.drawAnnexio(page, bold, St.annexText(S.an, i + 1, S.n), { ...S.an, size: clampNum(S.an.size, 6, 72, 14), fill: S.set.fill }); na++; }
     });
+    const ns = S.som.apply ? So.insert(doc, { reg, bold }, somView()) : 0; // en dernier : les tampons suivent les pages d'origine
     const out = await doc.save();
     if (handle) { const w = await handle.createWritable(); await w.write(out); await w.close(); }
     else {
@@ -465,7 +562,7 @@ async function exportPdf() {
       a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 8000);
     }
     S.exported = true;
-    const msg = '✔ Exporté : ' + name + ' (' + nc + ' cartouche(s), ' + na + ' tampon(s) Annexio).';
+    const msg = '✔ Exporté : ' + name + ' (' + nc + ' cartouche(s), ' + na + ' tampon(s) Annexio' + (ns ? ', ' + ns + ' page(s) de sommaire' : '') + ').';
     $('exportMsg').textContent = msg; say(msg);
   } catch (e) { say('Export impossible : ' + e.message, true); }
   btn.disabled = false; updateUI();
@@ -478,11 +575,14 @@ const FIELDS = [
   ['rmFrom', 'rm', 'from', 'i'], ['rmTo', 'rm', 'to', 'i'], ['rmZoom', 'rm', 'zoom', 'f'], ['rmOrient', 'rm', 'orient', 's'],
   ['anAnnexe', 'an', 'annexe', 's'], ['anStart', 'an', 'start', 'i'], ['anTpl', 'an', 'template', 's'], ['anTotal', 'an', 'total', 's'],
   ['anSize', 'an', 'size', 'f'], ['anPages', 'an', 'pages', 's'], ['anMargin', 'an', 'margin', 'f'],
+  ['soTitle', 'som', 'title', 's'], ['soPos', 'som', 'pos', 's'], ['soAfter', 'som', 'after', 'i'], ['soSize', 'som', 'size', 'f'],
 ];
 function syncForm() {
   for (const [id, grp, key, t] of FIELDS) { const el = $(id), v = S[grp][key]; if (t === 'b') el.checked = !!v; else el.value = v; }
   $$('input[name=rmApply]').forEach(r => { r.checked = (r.value === '1') === S.rm.apply; });
   $$('input[name=anApply]').forEach(r => { r.checked = (r.value === '1') === S.an.apply; });
+  $$('input[name=soApply]').forEach(r => { r.checked = (r.value === '1') === S.som.apply; });
+  buildSomRows();
   $$('input[name=rmMode]').forEach(r => { r.checked = r.value === S.rm.mode; });
   $$('#rmTranches input').forEach(c => { c.checked = S.rm.tranches.includes(+c.value); });
   $('arrets').replaceChildren(...S.arrets.map(v => { const o = document.createElement('option'); o.value = v; return o; }));
@@ -497,6 +597,7 @@ function onFieldChange(id, grp, key, t) {
   if (grp === 'rm' && ['mode', 'from', 'to', 'start'].includes(key)) S.rmDone = false;
   if (id === 'rmArret') rememberArret(el.value);
   if (key === 'orient' && S.run) pendingFor(S.run.list[S.run.pos]).then(p => { S.run.pending.orient = p.orient; renderOverlays(); });
+  if (grp === 'som' && somShown()) renderSom();
   persist(); renderOverlays(); updateUI();
 }
 function rememberArret(v) {
@@ -529,11 +630,14 @@ function wire() {
   for (const f of FIELDS) { const el = $(f[0]); el.addEventListener(f[3] === 'b' ? 'change' : 'input', () => onFieldChange(...f)); }
   $$('input[name=rmApply]').forEach(r => r.addEventListener('change', () => { S.rm.apply = r.value === '1'; if (!S.rm.apply && S.run) cancelRun(); persist(); renderOverlays(); updateUI(); }));
   $$('input[name=anApply]').forEach(r => r.addEventListener('change', () => { S.an.apply = r.value === '1'; persist(); renderOverlays(); updateUI(); }));
+  $$('input[name=soApply]').forEach(r => r.addEventListener('change', () => { S.som.apply = r.value === '1'; persist(); renderPage(); updateUI(); }));
+  $('soAdd').onclick = addSomRow; $('soFill').onclick = fillSom; $('somToggle').onclick = () => showSom(!S.somView);
+  $('soClear').onclick = () => { if (So.filled(S.som.rows).some(r => r.title.trim()) && !confirm('Effacer toutes les lignes du sommaire ?')) return; S.som.rows = [So.nextRow([])]; buildSomRows(); somChanged(); };
   $$('input[name=rmMode]').forEach(r => r.addEventListener('change', () => { S.rm.mode = r.value; S.rmDone = false; persist(); updateUI(); }));
   $$('.chev').forEach(b => b.addEventListener('click', () => setStep(+b.dataset.step)));
   $('file').addEventListener('change', e => openFile(e.target.files[0]));
-  $('btnPrev').onclick = () => gotoPage(S.cur - 1); $('btnNext').onclick = () => gotoPage(S.cur + 1);
-  $('btnClose').onclick = () => { if (!S.exported && (Object.keys(S.place).length || S.rmDone) && !confirm('Fermer ce PDF ? Le foliotage non exporté sera perdu.')) return; closeFile(); };
+  $('btnPrev').onclick = () => turnPage(-1); $('btnNext').onclick = () => turnPage(1);
+  $('btnClose').onclick = () => { if (!S.exported && (Object.keys(S.place).length || S.rmDone || S.som.rows.some(r => r.title.trim())) && !confirm('Fermer ce PDF ? Le foliotage et le sommaire non exportés seront perdus.')) return; closeFile(); };
   $('rmStartBtn').onclick = startRun; $('runOk').onclick = validateRun; $('runSkip').onclick = skipRun; $('runPrev').onclick = prevRun; $('runCancel').onclick = cancelRun;
   $('runKeep').onchange = e => { S.set.keepPos = e.target.checked; $('setKeep').checked = S.set.keepPos; persist(); };
   $('runRot').onclick = () => { if (S.run) { S.run.pending.orient = ((S.run.pending.orient || 0) + 90) % 360; renderOverlays(); } };
@@ -551,7 +655,7 @@ function wire() {
   $('primary').onclick = () => {
     if (S.step === 0) setStep(1);
     else if (S.step === 1) { if (S.run) validateRun(); else if (!S.rm.apply || S.rmDone) setStep(2); else startRun(); }
-    else if (S.step === 2) setStep(3); else exportPdf();
+    else if (S.step < 4) setStep(S.step + 1); else exportPdf();
   };
   // zoom
   $('zIn').onclick = () => setZoom('custom', S.zoom.k * 1.25); $('zOut').onclick = () => setZoom('custom', S.zoom.k * 0.8);
@@ -563,7 +667,7 @@ function wire() {
     if (e.ctrlKey) { e.preventDefault(); setZoom('custom', S.zoom.k * (e.deltaY < 0 ? 1.1 : 1 / 1.1)); return; }
     if (S.run || sc.scrollHeight > sc.clientHeight + 2 || sc.scrollWidth > sc.clientWidth + 2) { S.wheel = 0; return; }
     e.preventDefault(); S.wheel += e.deltaY;
-    if (Math.abs(S.wheel) >= 40) { const d = Math.sign(S.wheel); S.wheel = 0; gotoPage(S.cur + d); }
+    if (Math.abs(S.wheel) >= 40) { const d = Math.sign(S.wheel); S.wheel = 0; turnPage(d); }
   }, { passive: false });
   // placement
   $('wrap').addEventListener('pointerdown', onPointerDown);
@@ -580,9 +684,9 @@ function wire() {
   $('setFill').onchange = e => { S.set.fill = e.target.checked; persist(); renderOverlays(); };
   $('setKeep').onchange = e => { S.set.keepPos = e.target.checked; persist(); };
   $('setCartVer').onchange = e => { S.set.cartVer = e.target.value === '1' ? '1' : '0'; persist(); renderOverlays(); };
-  $('setNameTpl').oninput = e => { S.set.nameTpl = e.target.value; persist(); if (S.step === 3) updateUI(); };
+  $('setNameTpl').oninput = e => { S.set.nameTpl = e.target.value; persist(); if (S.step === 4) updateUI(); };
   $('setSaveDlg').onchange = e => { S.set.saveDialog = e.target.checked; persist(); };
-  $('setReset').onclick = () => { try { localStorage.removeItem(KEY); } catch (_) { /* ignoré */ } S.rm = DEF_RM(); S.an = DEF_AN(); S.set = DEF_SET(); S.arrets = ['TEM']; if (S.doc) { S.rm.to = S.n; } applyTheme(); syncForm(); renderOverlays(); updateUI(); say('Réglages réinitialisés.'); };
+  $('setReset').onclick = () => { try { localStorage.removeItem(KEY); } catch (_) { /* ignoré */ } S.rm = DEF_RM(); S.an = DEF_AN(); S.som = { ...DEF_SOM(), rows: S.som.rows }; S.set = DEF_SET(); S.arrets = ['TEM']; if (S.doc) { S.rm.to = S.n; } applyTheme(); syncForm(); renderPage(); updateUI(); say('Réglages réinitialisés.'); };
   // clavier
   addEventListener('keydown', onKey);
 }
@@ -592,8 +696,8 @@ function onKey(e) {
   if ($('settings').open) return;
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); $('file').click(); return; }
-  if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); if (S.step === 3) exportPdf(); else if (S.doc) setStep(3); return; }
-  if (e.altKey && /^[1-4]$/.test(e.key)) { e.preventDefault(); setStep(+e.key - 1); return; }
+  if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); if (S.step === 4) exportPdf(); else if (S.doc) setStep(4); return; }
+  if (e.altKey && /^[1-5]$/.test(e.key)) { e.preventDefault(); setStep(+e.key - 1); return; }
   if (e.altKey && e.key === ',') { e.preventDefault(); $('settings').showModal(); return; }
   if (e.key === 'Escape') { if (typing) { t.blur(); return; } if (S.run) cancelRun(); return; }
   if (typing) return;
@@ -602,8 +706,8 @@ function onKey(e) {
   const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
   if (arrows[e.key] && !mod) { const s = e.shiftKey ? 10 : 1; if (nudge(arrows[e.key][0] * s, arrows[e.key][1] * s)) e.preventDefault(); return; }
   if (!S.run && S.doc) {
-    if (e.key === 'PageDown') { e.preventDefault(); gotoPage(S.cur + 1); } else if (e.key === 'PageUp') { e.preventDefault(); gotoPage(S.cur - 1); }
-    else if (e.key === 'Home') { e.preventDefault(); gotoPage(0); } else if (e.key === 'End') { e.preventDefault(); gotoPage(S.n - 1); }
+    if (e.key === 'PageDown') { e.preventDefault(); turnPage(1); } else if (e.key === 'PageUp') { e.preventDefault(); turnPage(-1); }
+    else if (e.key === 'Home') { e.preventDefault(); turnPage(-Infinity); } else if (e.key === 'End') { e.preventDefault(); turnPage(Infinity); }
   }
 }
 

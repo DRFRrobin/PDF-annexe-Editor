@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 pub mod wasm;
 
 pub mod reemaker;
+pub mod sommaire;
 
 const PAD: f32 = 4.0;
 const BORDER: f32 = 1.5;
@@ -113,7 +114,15 @@ fn glyph_width(c: char) -> u32 {
         'î' | 'ï' => 278,
         'É' | 'È' | 'Ê' => 667,
         'À' | 'Â' | 'Ç' => 722,
-        '—' => 1000,
+        '—' | '…' | 'Œ' | 'Æ' => 1000,
+        'œ' => 944,
+        'æ' => 889,
+        'Ô' | 'Ö' => 778,
+        '’' | '‘' | '\u{a0}' => 278,
+        '°' => 400,
+        '“' | '”' => 500,
+        '•' => 350,
+        '«' | '»' | '€' => 556,
         _ => 611,
     }
 }
@@ -131,11 +140,20 @@ pub fn box_size(text: &str, font_size: f32) -> (f32, f32) {
 pub(crate) fn win_ansi(text: &str) -> Vec<u8> {
     text.chars()
         .map(|c| match c {
+            '€' => 0x80,
+            '…' => 0x85,
+            'Œ' => 0x8c,
+            '‘' => 0x91,
+            '’' => 0x92,
+            '“' => 0x93,
+            '”' => 0x94,
+            '•' => 0x95,
             '–' => 0x96,
             '—' => 0x97,
-            '’' => 0x92,
-            '€' => 0x80,
-            c if (c as u32) < 256 => c as u32 as u8,
+            '™' => 0x99,
+            'œ' => 0x9c,
+            'Ÿ' => 0x9f,
+            c if (c as u32) < 0x80 || (0xa0..0x100).contains(&(c as u32)) => c as u32 as u8,
             _ => b'?',
         })
         .collect()

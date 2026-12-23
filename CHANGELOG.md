@@ -2,6 +2,13 @@
 
 Règle : à chaque mise à jour, le numéro de version augmente de 0.0.1 (modifier `APP_VERSION` dans `app.js` et ajouter une entrée ici).
 
+## 1.1.28
+- **Nouvelle étape « Sommaire » (web et Rust)**, entre Annexio et Export : écrivez pour chaque annexe son **numéro**, son **intitulé** et le **folio où elle commence** ; l'outil crée une ou plusieurs pages A4 de sommaire, écrites **en rouge**. Un tableau trop long passe à la page suivante (titre « (suite) », en-tête répété, pagination 1/2, 2/2…) et un intitulé long revient à la ligne.
+- « Remplir n° et folios » reprend les annexes de l'étape Annexio et le folio ReeMaker de leur première page (ou son numéro de page sans foliotage), sans effacer les intitulés déjà écrits.
+- Emplacement au choix : au début, après une page donnée ou à la fin. Titre et taille du texte réglables, aperçu immédiat. Les folios et tampons des autres pages ne changent pas ; les pages de sommaire ne sont pas foliotées. Sans annexe écrite, aucune page n'est ajoutée. Les lignes sont remises à zéro à l'ouverture d'un autre PDF.
+- L'export devient l'étape 5 (`Alt+5`).
+- Rust : « œ », « … » et les guillemets courbes sont maintenant écrits correctement dans les tampons (ils devenaient « ? »).
+
 ## 1.1.27
 - **Release Windows uniquement** : les workflows `release.yml` et `build.yml` ne construisent plus que `annexio-windows-x86_64.exe` (plus de Linux ni de macOS, dont les machines macOS saturées bloquaient la publication). La CI continue de tester sous Linux et Windows. La version 1.1.26 (plusieurs annexes) est livrée dans cette release.
 
